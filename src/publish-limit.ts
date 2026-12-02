@@ -32,13 +32,16 @@ export interface PublishLimited {
   [key: string]: unknown
 }
 
-/** Core's keys first and always kept; a host field with the same name is dropped. */
+/** Core's keys in `limited` and PUBLISH_LIMIT_FULL `details`. A host field with one of these names is dropped from both. */
+const CORE_KEYS = new Set(['perDay', 'perWeek', 'publishAt', 'reason', 'retryAfterDays'])
+
+/** Core's keys first and always kept, then the host's non-reserved fields. */
 const withHostFields = <T extends object>(core: T, fields: Record<string, unknown> | undefined) =>
   fields === undefined
     ? core
     : {
         ...core,
-        ...Object.fromEntries(Object.entries(fields).filter(([k]) => !Object.hasOwn(core, k))),
+        ...Object.fromEntries(Object.entries(fields).filter(([k]) => !CORE_KEYS.has(k))),
       }
 
 const isPlainObject = (v: unknown): v is Record<string, unknown> => {

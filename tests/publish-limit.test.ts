@@ -386,7 +386,13 @@ describe('publishLimit', () => {
       perDay: 5,
       perWeek: 25,
       note: NOTE,
-      fields: { upgrade: UPGRADE, perDay: 999, reason: 'host reason', publishAt: 'never' },
+      fields: {
+        upgrade: UPGRADE,
+        perDay: 999,
+        reason: 'host reason',
+        publishAt: 'never',
+        retryAfterDays: 3,
+      },
     })
     const BASE_REASON = `This blog publishes up to 5 posts a day and 25 a week, so this post is scheduled for ${at(1)}. It goes live by itself then; nothing else to do.`
     const WITH_EXTRAS = {
@@ -473,7 +479,14 @@ describe('publishLimit', () => {
         perDay: 1,
         perWeek: 7,
         note: NOTE,
-        fields: { upgrade: UPGRADE, retryAfterDays: 0 },
+        // Every core name is reserved in the error details too, not only the keys it holds.
+        fields: {
+          upgrade: UPGRADE,
+          retryAfterDays: 0,
+          reason: 'host reason',
+          publishAt: 'never',
+          perDay: 999,
+        },
       })
       post()
       for (let d = 1; d <= MAX_SCHEDULE_DAYS; d++) post(undefined, { publishAt: at(d, 0) })
@@ -488,6 +501,8 @@ describe('publishLimit', () => {
       expect(err).toBeInstanceOf(SlopItError)
       expect((err as SlopItError).message).toBe(message)
       expect(JSON.stringify((err as SlopItError).details)).toBe(JSON.stringify(details))
+      expect((err as SlopItError).details).not.toHaveProperty('reason')
+      expect((err as SlopItError).details).not.toHaveProperty('publishAt')
 
       const res = await restApp(full).request(`/blogs/${blogId}/posts`, {
         method: 'POST',
