@@ -189,7 +189,13 @@ describe('publishLimit', () => {
     }
     expect(err).toBeInstanceOf(SlopItError)
     expect((err as SlopItError).code).toBe('PUBLISH_LIMIT_FULL')
-    expect((err as SlopItError).details).toEqual({ perDay: 1, perWeek: 7, retryAfterDays: 1 })
+    // Byte-identical to before host extras existed (key order included).
+    expect((err as SlopItError).message).toBe(
+      'This blog publishes up to 1 posts a day and 7 a week, and every day it can schedule into is full. Try again in 1 days, or delete a scheduled post to free a slot.',
+    )
+    expect(JSON.stringify((err as SlopItError).details)).toBe(
+      JSON.stringify({ perDay: 1, perWeek: 7, retryAfterDays: 1 }),
+    )
     expect(listPosts(store, blogId, { status: 'draft' })).toHaveLength(MAX_SCHEDULE_DAYS)
   })
 
@@ -371,5 +377,197 @@ describe('publishLimit', () => {
       await client.close()
       await server.close()
     }
+  })
+
+  describe('host note and fields', () => {
+    const NOTE = 'On the Agent plan this blog could publish it now.'
+    const UPGRADE = { plan: 'agent', url: 'https://host.example/upgrade', why: 'More posts a day.' }
+    const EXTRAS: PublishLimit = () => ({
+      perDay: 5,
+      perWeek: 25,
+      note: NOTE,
+      fields: { upgrade: UPGRADE, perDay: 999, reason: 'host reason', publishAt: 'never' },
+    })
+    const BASE_REASON = `This blog publishes up to 5 posts a day and 25 a week, so this post is scheduled for ${at(1)}. It goes live by itself then; nothing else to do.`
+    const WITH_EXTRAS = {
+      perDay: 5,
+      perWeek: 25,
+      publishAt: at(1),
+      reason: `${BASE_REASON} ${NOTE}`,
+      upgrade: UPGRADE,
+    }
+
+    const restApp = (publishLimit: PublishLimit) =>
+      createApiRouter({
+        store,
+        rendererFor: () => renderer,
+        baseUrl: 'https://api.example',
+        publishLimit,
+      })
+
+    it('note is appended to reason; fields are spread in after core keys, clashes dropped', () => {
+      for (let i = 0; i < 5; i++) post({ publishLimit: EXTRAS })
+      const r = post({ publishLimit: EXTRAS })
+      expect(JSON.stringify(r.limited)).toBe(JSON.stringify(WITH_EXTRAS))
+    })
+
+    it('REST create and patch carry the note and fields', async () => {
+      const app = restApp(EXTRAS)
+      const headers = {
+        Authorization: `Bearer ${createApiKey(store, blogId).apiKey}`,
+        'Content-Type': 'application/json',
+      }
+      post(undefined, { status: 'draft', slug: 'waiting' })
+      for (let i = 0; i < 5; i++) post()
+      const created = await app.request(`/blogs/${blogId}/posts`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ title: 'Over', body: 'Body.' }),
+      })
+      expect(created.status).toBe(200)
+      expect((await created.json()) as Record<string, unknown>).toMatchObject({
+        limited: WITH_EXTRAS,
+      })
+      const patched = await app.request(`/blogs/${blogId}/posts/waiting`, {
+        method: 'PATCH',
+        headers,
+        body: JSON.stringify({ status: 'published' }),
+      })
+      expect(patched.status).toBe(200)
+      const pb = (await patched.json()) as { limited: Record<string, unknown> }
+      expect(JSON.stringify(pb.limited)).toBe(JSON.stringify(WITH_EXTRAS))
+    })
+
+    it('MCP create_post and update_post carry the note and fields', async () => {
+      const server = createMcpServer({
+        store,
+        rendererFor: () => renderer,
+        baseUrl: 'https://api.example',
+        publishLimit: EXTRAS,
+      })
+      const [clientT, serverT] = InMemoryTransport.createLinkedPair()
+      await server.connect(serverT)
+      const client = new Client({ name: 'test', version: '0' }, {})
+      attachAuth(clientT, createApiKey(store, blogId).apiKey)
+      await client.connect(clientT)
+      try {
+        post(undefined, { status: 'draft', slug: 'waiting' })
+        for (let i = 0; i < 5; i++) post()
+        const created = await callTool(client, 'create_post', { title: 'Over', body: 'Body.' })
+        expect(created.isError).toBeFalsy()
+        expect((created.structuredContent as Record<string, unknown>).limited).toEqual(WITH_EXTRAS)
+        const updated = await callTool(client, 'update_post', {
+          slug: 'waiting',
+          patch: { status: 'published' },
+        })
+        expect(updated.isError).toBeFalsy()
+        expect((updated.structuredContent as Record<string, unknown>).limited).toEqual(WITH_EXTRAS)
+      } finally {
+        await client.close()
+        await server.close()
+      }
+    })
+
+    it('PUBLISH_LIMIT_FULL message and details carry them (REST 429 body too)', async () => {
+      const full: PublishLimit = () => ({
+        perDay: 1,
+        perWeek: 7,
+        note: NOTE,
+        fields: { upgrade: UPGRADE, retryAfterDays: 0 },
+      })
+      post()
+      for (let d = 1; d <= MAX_SCHEDULE_DAYS; d++) post(undefined, { publishAt: at(d, 0) })
+      const message = `This blog publishes up to 1 posts a day and 7 a week, and every day it can schedule into is full. Try again in 1 days, or delete a scheduled post to free a slot. ${NOTE}`
+      const details = { perDay: 1, perWeek: 7, retryAfterDays: 1, upgrade: UPGRADE }
+      let err: unknown
+      try {
+        post({ publishLimit: full })
+      } catch (e) {
+        err = e
+      }
+      expect(err).toBeInstanceOf(SlopItError)
+      expect((err as SlopItError).message).toBe(message)
+      expect(JSON.stringify((err as SlopItError).details)).toBe(JSON.stringify(details))
+
+      const res = await restApp(full).request(`/blogs/${blogId}/posts`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${createApiKey(store, blogId).apiKey}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ title: 'Over', body: 'Body.' }),
+      })
+      expect(res.status).toBe(429)
+      expect(await res.json()).toEqual({
+        error: { code: 'PUBLISH_LIMIT_FULL', message, details },
+      })
+    })
+
+    it('invalid note or fields throw', () => {
+      const bad = (extra: Record<string, unknown>) => () =>
+        post({ publishLimit: () => ({ perDay: 5, perWeek: 25, ...extra }) })
+      expect(bad({ note: '' })).toThrow(/note/)
+      expect(bad({ note: '   ' })).toThrow(/note/)
+      expect(bad({ note: 'Line one.\nLine two.' })).toThrow(/note/)
+      expect(bad({ note: 42 })).toThrow(/note/)
+      expect(bad({ fields: [1, 2] })).toThrow(/fields/)
+      expect(bad({ fields: 'upgrade' })).toThrow(/fields/)
+      expect(bad({ fields: null })).toThrow(/fields/)
+      expect(bad({ fields: new Map() })).toThrow(/fields/)
+      expect(listPosts(store, blogId)).toHaveLength(0)
+    })
+
+    it('absent extras: byte-identical `limited` on core, REST and MCP', async () => {
+      const plain: PublishLimit = () => ({ perDay: 5, perWeek: 25 })
+      const undef: PublishLimit = () => ({
+        perDay: 5,
+        perWeek: 25,
+        note: undefined,
+        fields: undefined,
+      })
+      const expected = JSON.stringify({
+        perDay: 5,
+        perWeek: 25,
+        publishAt: at(1),
+        reason: BASE_REASON,
+      })
+      for (const [i, limitFn] of [plain, undef].entries()) {
+        // A fresh owner per run, so each run's three posts land on day 1.
+        const id = createBlog(store, { name: `same-${i}`, email: `same-${i}@example.com` }).blog.id
+        const key = createApiKey(store, id).apiKey
+        for (let j = 0; j < 5; j++) post(undefined, {}, id)
+        expect(JSON.stringify(post({ publishLimit: limitFn }, {}, id).limited)).toBe(expected)
+        const res = await restApp(limitFn).request(`/blogs/${id}/posts`, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ title: `Over ${++n}`, body: 'Body.' }),
+        })
+        const text = await res.text()
+        expect(text).toContain(`"limited":${expected}`)
+        const server = createMcpServer({
+          store,
+          rendererFor: () => renderer,
+          baseUrl: 'https://api.example',
+          publishLimit: limitFn,
+        })
+        const [clientT, serverT] = InMemoryTransport.createLinkedPair()
+        await server.connect(serverT)
+        const client = new Client({ name: 'test', version: '0' }, {})
+        attachAuth(clientT, key)
+        await client.connect(clientT)
+        try {
+          const created = await callTool(client, 'create_post', {
+            title: `Over ${++n}`,
+            body: 'Body.',
+          })
+          expect(
+            JSON.stringify((created.structuredContent as Record<string, unknown>).limited),
+          ).toBe(expected)
+        } finally {
+          await client.close()
+          await server.close()
+        }
+      }
+    })
   })
 })

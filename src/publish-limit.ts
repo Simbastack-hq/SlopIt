@@ -8,7 +8,17 @@ import type { Blog } from './schema/index.js'
  * only knows the numbers. Over the limit a post is scheduled for the
  * earliest day with room, never rejected (docs/solutions/publish-limit-and-indexable.md).
  */
-export type PublishLimit = (blog: Blog) => { perDay: number; perWeek: number } | null
+export type PublishLimit = (blog: Blog) => PublishLimitRule | null
+
+/** One blog's pace, as the host's `publishLimit` returns it. */
+export interface PublishLimitRule {
+  perDay: number
+  perWeek: number
+  /** One sentence appended (after a space) to `limited.reason` and the PUBLISH_LIMIT_FULL message. No newlines. */
+  note?: string
+  /** Extra keys spread into `limited` and the PUBLISH_LIMIT_FULL `details`. Core's own keys win on a clash. */
+  fields?: Record<string, unknown>
+}
 
 /** What a write returns when the limit moved its post to a later time. */
 export interface PublishLimited {
@@ -16,8 +26,25 @@ export interface PublishLimited {
   perWeek: number
   /** ISO 8601: when the post now goes live, by itself. */
   publishAt: string
-  /** One sentence for the agent to relay to its human. */
+  /** One sentence for the agent to relay to its human (plus the host's `note`, if any). */
   reason: string
+  /** Host `fields`, if any. */
+  [key: string]: unknown
+}
+
+/** Core's keys first and always kept; a host field with the same name is dropped. */
+const withHostFields = <T extends object>(core: T, fields: Record<string, unknown> | undefined) =>
+  fields === undefined
+    ? core
+    : {
+        ...core,
+        ...Object.fromEntries(Object.entries(fields).filter(([k]) => !Object.hasOwn(core, k))),
+      }
+
+const isPlainObject = (v: unknown): v is Record<string, unknown> => {
+  if (typeof v !== 'object' || v === null) return false
+  const proto = Object.getPrototypeOf(v) as unknown
+  return proto === Object.prototype || proto === null
 }
 
 const DAY_MS = 86_400_000
@@ -53,12 +80,24 @@ export function placeUnderLimit(
 ): { publishAt: string; limited: PublishLimited } | null {
   const limit = limitFn?.(blog) ?? null
   if (limit === null) return null
-  const { perDay, perWeek } = limit
+  const { perDay, perWeek, note, fields } = limit
   if (!Number.isInteger(perDay) || !Number.isInteger(perWeek) || perDay < 1 || perWeek < 1) {
     throw new Error(
       `publishLimit returned ${JSON.stringify(limit)}; perDay and perWeek must be integers >= 1`,
     )
   }
+  if (
+    note !== undefined &&
+    (typeof note !== 'string' || note.trim() === '' || /[\r\n]/.test(note))
+  ) {
+    throw new Error(
+      `publishLimit returned note ${JSON.stringify(note)}; it must be a non-empty string with no newlines`,
+    )
+  }
+  if (fields !== undefined && !isPlainObject(fields)) {
+    throw new Error(`publishLimit returned fields ${String(fields)}; it must be a plain object`)
+  }
+  const withNote = (text: string) => (note === undefined ? text : `${text} ${note}`)
 
   const wantDay = dayOf(wantMs)
   const fromIso = new Date((wantDay - 6) * DAY_MS).toISOString().slice(0, 10)
@@ -103,18 +142,25 @@ export function placeUnderLimit(
     const retryAfterDays = Math.ceil((at - maxMs) / DAY_MS)
     throw new SlopItError(
       'PUBLISH_LIMIT_FULL',
-      `This blog publishes up to ${perDay} posts a day and ${perWeek} a week, and every day it can schedule into is full. Try again in ${retryAfterDays} days, or delete a scheduled post to free a slot.`,
-      { perDay, perWeek, retryAfterDays },
+      withNote(
+        `This blog publishes up to ${perDay} posts a day and ${perWeek} a week, and every day it can schedule into is full. Try again in ${retryAfterDays} days, or delete a scheduled post to free a slot.`,
+      ),
+      withHostFields({ perDay, perWeek, retryAfterDays }, fields),
     )
   }
   const publishAt = new Date(at).toISOString()
   return {
     publishAt,
-    limited: {
-      perDay,
-      perWeek,
-      publishAt,
-      reason: `This blog publishes up to ${perDay} posts a day and ${perWeek} a week, so this post is scheduled for ${publishAt}. It goes live by itself then; nothing else to do.`,
-    },
+    limited: withHostFields(
+      {
+        perDay,
+        perWeek,
+        publishAt,
+        reason: withNote(
+          `This blog publishes up to ${perDay} posts a day and ${perWeek} a week, so this post is scheduled for ${publishAt}. It goes live by itself then; nothing else to do.`,
+        ),
+      },
+      fields,
+    ),
   }
 }
