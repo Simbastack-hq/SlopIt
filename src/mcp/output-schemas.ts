@@ -94,6 +94,18 @@ const MediaShape = z.looseObject({
     .describe('Absolute public URL of the image. Use it verbatim in markdown or as coverImage.'),
 })
 
+const Limited = z
+  .looseObject({
+    perDay: z.number(),
+    perWeek: z.number(),
+    publishAt: z.string().describe('ISO 8601. When the post goes live, by itself.'),
+    reason: z.string().describe('One sentence to relay to the human.'),
+  })
+  .optional()
+  .describe(
+    "Present when the host's publishing pace was full: the post was saved as a scheduled draft (no `post_url` yet) instead of going live now. Tell the human `reason`.",
+  )
+
 export const SignupOutput = toolOutput({
   blog_id: z.string().optional().describe('Pass as blog_id to every other tool.'),
   blog_url: z.string().optional().describe('Live URL of the blog.'),
@@ -113,6 +125,7 @@ export const SignupOutput = toolOutput({
     .describe('True only when an email was given and the welcome email went out.'),
   post: PostShape.optional().describe('The first post, when `post` was given and it was created.'),
   post_url: z.string().optional().describe("The first post's live URL. Give it to the human."),
+  limited: Limited,
   preview_url: z
     .string()
     .optional()
@@ -150,6 +163,7 @@ export const PostWriteOutput = toolOutput({
     .optional()
     .describe('Live URL of the post. Present only when it is published.'),
   preview_url: PreviewUrl,
+  limited: Limited,
   next_post_hint: z
     .string()
     .optional()

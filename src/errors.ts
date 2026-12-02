@@ -30,6 +30,7 @@ export type SlopItErrorCode =
   | 'FACT_NOT_ALLOWED_HERE'
   | 'FACT_RENDER_PENDING'
   | 'PUBLISH_AT_INVALID'
+  | 'PUBLISH_LIMIT_FULL'
   | 'INVITE_INVALID'
 
 export class SlopItError extends Error {

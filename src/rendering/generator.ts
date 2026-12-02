@@ -61,6 +61,20 @@ export interface RendererConfig {
    * blog patch, ops re-render scripts), and each run replaces the file.
    */
   postprocessHtml?: (html: string, blogId: string) => string
+  /**
+   * Whether search engines may index this blog. Default: yes. When it
+   * returns false, every HTML page core writes for the blog carries
+   * `<meta name="robots" content="noindex">` (added before
+   * `postprocessHtml` runs), `sitemap.xml` is an empty `<urlset>` and
+   * `robots.txt` has no `Sitemap:` line. robots.txt still allows
+   * everything, so crawlers can fetch the pages and see the noindex.
+   * Feeds, `.md` and `llms.txt` are unchanged.
+   *
+   * Read at render time: a host flips a blog by re-rendering it (home,
+   * manifests, every post page). Platform uses it to keep new or abusive
+   * free blogs out of search; self-hosted callers pass nothing.
+   */
+  indexable?: (blogId: string) => boolean
 }
 
 export interface Renderer {
@@ -563,6 +577,22 @@ export function ensureThemeAssets(
   )
 }
 
+const EMPTY_SITEMAP =
+  '<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n</urlset>\n'
+
+/**
+ * Add `<meta name="robots" content="noindex">` to a page's head. Every
+ * page core writes comes from a theme template with a `</head>`; a page
+ * without one is a template bug, so it throws rather than ship indexable.
+ *
+ * @internal
+ */
+export function addNoindex(html: string): string {
+  const at = html.indexOf('</head>')
+  if (at === -1) throw new Error('addNoindex: page has no </head>')
+  return html.slice(0, at) + '<meta name="robots" content="noindex" />\n  ' + html.slice(at)
+}
+
 export function createRenderer(config: RendererConfig): MutationRenderer {
   const theme = loadTheme('minimal')
 
@@ -579,8 +609,13 @@ export function createRenderer(config: RendererConfig): MutationRenderer {
 
   // Identity-default postprocess hook. Platform passes a real transform
   // (analytics injection); self-hosted callers don't, and pay nothing.
-  const applyPostprocess = (html: string, blogId: string): string =>
-    config.postprocessHtml ? config.postprocessHtml(html, blogId) : html
+  const isIndexable = (blogId: string): boolean => config.indexable?.(blogId) ?? true
+  // Every HTML write goes through here: noindex first (when the host says
+  // so), then the host's own postprocess.
+  const applyPostprocess = (html: string, blogId: string): string => {
+    const page = isIndexable(blogId) ? html : addNoindex(html)
+    return config.postprocessHtml ? config.postprocessHtml(page, blogId) : page
+  }
 
   // Single source of truth for a post's canonical URL. normalizeBaseUrl
   // strips a trailing slash so concatenation is unambiguous regardless of
@@ -738,7 +773,8 @@ export function createRenderer(config: RendererConfig): MutationRenderer {
     }
 
     // sitemap.xml — the root, every other language's home, every
-    // published post; no cap.
+    // published post; no cap. A blog kept out of search lists nothing.
+    const indexable = isIndexable(blogId)
     const sitemapXml = buildSitemap({
       blogRoot: root,
       homes: languages.slice(1).map((lang) => ({
@@ -748,14 +784,17 @@ export function createRenderer(config: RendererConfig): MutationRenderer {
       posts: all.map((p) => ({ canonicalUrl: canonicalFor(p.slug), updatedAt: p.updatedAt })),
       updatedAt: latestUpdatedAt(all),
     })
-    writeFileAtomic(join(blogDir, 'sitemap.xml'), sitemapXml)
+    writeFileAtomic(join(blogDir, 'sitemap.xml'), indexable ? sitemapXml : EMPTY_SITEMAP)
 
     // robots.txt — allow all, AI crawlers named, point at the sitemap.
     // Only takes effect when the blog is served at a host root. A file
     // without our header is the operator's crawl policy: leave it alone.
     const robotsPath = join(blogDir, 'robots.txt')
     if (isRendererRobotsTxt(robotsPath)) {
-      writeFileAtomic(robotsPath, buildRobotsTxt({ sitemapUrl: root + 'sitemap.xml' }))
+      writeFileAtomic(
+        robotsPath,
+        buildRobotsTxt({ sitemapUrl: indexable ? root + 'sitemap.xml' : null }),
+      )
     }
   }
 
