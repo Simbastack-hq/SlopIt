@@ -36,7 +36,9 @@ export {
   listPosts,
   listBlogLanguages,
 } from './posts.js'
-export type { TranslationPolicy } from './posts.js'
+export type { PostWriteOptions, PostWriteResult, TranslationPolicy } from './posts.js'
+// Host publishing pace: over it, posts are scheduled, never rejected.
+export type { PublishLimit, PublishLimited } from './publish-limit.js'
 // Scheduled publishing: hosts call publishDuePosts on a timer.
 export { publishDuePosts } from './schedule.js'
 export type { DuePublishResult } from './schedule.js'

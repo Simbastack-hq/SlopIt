@@ -145,9 +145,11 @@ const AI_CRAWLERS = [
 export const ROBOTS_TXT_HEADER =
   '# Written by SlopIt on every publish. Delete this line to keep your own edits.'
 
-export function buildRobotsTxt(input: { sitemapUrl: string }): string {
+/** `sitemapUrl: null` (a blog kept out of search) leaves the Sitemap line out. */
+export function buildRobotsTxt(input: { sitemapUrl: string | null }): string {
   const groups = ['*', ...AI_CRAWLERS].map((ua) => `User-agent: ${ua}\nAllow: /\n`)
-  return `${ROBOTS_TXT_HEADER}\n${groups.join('\n')}\nSitemap: ${input.sitemapUrl}\n`
+  const sitemap = input.sitemapUrl !== null ? `\nSitemap: ${input.sitemapUrl}\n` : ''
+  return `${ROBOTS_TXT_HEADER}\n${groups.join('\n')}${sitemap}`
 }
 
 // -----------------------------------------------------------------------------
