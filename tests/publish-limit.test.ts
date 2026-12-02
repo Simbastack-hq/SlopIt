@@ -210,6 +210,25 @@ describe('publishLimit', () => {
     expect(listPosts(store, blogId)).toHaveLength(5)
   })
 
+  it('publishDuePosts keeps the schedule of a due post when every day is full', () => {
+    const oneADay: PublishLimit = () => ({ perDay: 1, perWeek: 7 })
+    // A post due in an hour, then every day from today to the horizon taken.
+    const due = post(undefined, { publishAt: at(0, 11) })
+    post()
+    for (let d = 1; d <= MAX_SCHEDULE_DAYS; d++) post(undefined, { publishAt: at(d, 0) })
+    vi.setSystemTime(Date.parse(at(0, 11)) + 60_000)
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const res = publishDuePosts(store, () => renderer, { publishLimit: oneADay })
+    errSpy.mockRestore()
+    expect(res.published).toEqual([])
+    expect(res.rescheduled).toEqual([])
+    expect(res.failed).toHaveLength(1)
+    expect(res.failed[0].slug).toBe(due.post.slug)
+    const p = getPost(store, blogId, due.post.slug)
+    expect(p.status).toBe('draft')
+    expect(p.publishAt).toBe(at(0, 11))
+  })
+
   it('updatePost: publishing a draft over the limit schedules it', () => {
     const draft = post(limit, { status: 'draft' })
     expect(draft.limited).toBeUndefined()

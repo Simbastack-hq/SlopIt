@@ -1,5 +1,6 @@
 import { getBlogInternal } from './blogs.js'
 import type { Store } from './db/store.js'
+import { SlopItError } from './errors.js'
 import { updatePost, type PostWriteOptions } from './posts.js'
 import type { MutationRenderer } from './rendering/generator.js'
 import type { Blog } from './schema/index.js'
@@ -24,7 +25,10 @@ export interface DuePublishResult {
  *
  * With a `publishLimit`, a due post whose day is already at the limit is
  * moved to the earliest day with room (updatePost's limit path) and
- * reported in `rescheduled`, neither published nor failed.
+ * reported in `rescheduled`, neither published nor failed. If no day
+ * within MAX_SCHEDULE_DAYS has room (PUBLISH_LIMIT_FULL), the post keeps
+ * its schedule and is reported in `failed`: it is retried on every run
+ * and goes out as soon as a day opens, rather than being dropped.
  *
  * A post that fails to publish (a render error, a fact deleted since) has
  * its schedule cleared and stays a draft, so it isn't retried every
@@ -61,9 +65,12 @@ export function publishDuePosts(
     } catch (e) {
       const error = e instanceof Error ? e.message : String(e)
       console.error(`[slopit] scheduled publish failed for ${blogId}/${slug}:`, e)
-      store.db
-        .prepare('UPDATE posts SET publish_at = NULL WHERE blog_id = ? AND slug = ?')
-        .run(blogId, slug)
+      const limitFull = e instanceof SlopItError && e.code === 'PUBLISH_LIMIT_FULL'
+      if (!limitFull) {
+        store.db
+          .prepare('UPDATE posts SET publish_at = NULL WHERE blog_id = ? AND slug = ?')
+          .run(blogId, slug)
+      }
       result.failed.push({ blogId, slug, error })
     }
   }
