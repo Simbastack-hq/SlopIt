@@ -2,6 +2,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import type { BrandPolicy } from '../blogs.js'
 import type { Store } from '../db/store.js'
 import type { TranslationPolicy } from '../posts.js'
+import type { PublishLimit } from '../publish-limit.js'
 import type { MutationRenderer } from '../rendering/generator.js'
 import type { Blog } from '../schema/index.js'
 import type { OnSignupHook } from '../signup.js'
@@ -38,6 +39,8 @@ export interface McpServerConfig {
    * `translationOf` identically. See that field's doc.
    */
   translationPolicy?: TranslationPolicy
+  /** Mirrors ApiRouterConfig.publishLimit: over the pace, posts are scheduled and results carry `limited`. */
+  publishLimit?: PublishLimit
   /** Mirrors ApiRouterConfig.brandPolicy: gates setting brand fields in update_blog. */
   brandPolicy?: BrandPolicy
   /** Mirrors ApiRouterConfig.previewUrlFor: `preview_url` on draft responses. */

@@ -154,12 +154,14 @@ export function mountRoutes(app: Hono<{ Variables: Vars }>, config: ApiRouterCon
       input = await c.req.json()
     }
 
-    const { post, postUrl } = createPost(config.store, renderer, c.var.blog.id, input, {
+    const { post, postUrl, limited } = createPost(config.store, renderer, c.var.blog.id, input, {
       translationPolicy: config.translationPolicy,
+      publishLimit: config.publishLimit,
     })
     return c.json({
       post,
       ...(postUrl !== undefined ? { post_url: postUrl } : {}),
+      ...(limited !== undefined ? { limited } : {}),
       ...previewFields(config.previewUrlFor, c.var.blog, post),
       ...nextPostFields(config.store, post, false),
       ...config.responseFieldsFor?.(c.var.blog),
@@ -196,17 +198,18 @@ export function mountRoutes(app: Hono<{ Variables: Vars }>, config: ApiRouterCon
     // validation, we only guarantee JSON-parse success at this layer.
     const raw = (await readJsonBodyOptional(c)) as PostPatchInput
     const before = postStatusBefore(config.store, c.var.blog.id, c.req.param('slug'))
-    const { post, postUrl } = updatePost(
+    const { post, postUrl, limited } = updatePost(
       config.store,
       renderer,
       c.var.blog.id,
       c.req.param('slug'),
       raw,
-      { translationPolicy: config.translationPolicy },
+      { translationPolicy: config.translationPolicy, publishLimit: config.publishLimit },
     )
     return c.json({
       post,
       ...(postUrl !== undefined ? { post_url: postUrl } : {}),
+      ...(limited !== undefined ? { limited } : {}),
       ...previewFields(config.previewUrlFor, c.var.blog, post),
       ...nextPostFields(config.store, post, before === 'published'),
       ...config.responseFieldsFor?.(c.var.blog),

@@ -4,6 +4,7 @@ import { mapErrorToEnvelope } from './envelope.js'
 import { SlopItError } from './errors.js'
 import { generateOnboardingBlock } from './onboarding.js'
 import { createPost } from './posts.js'
+import type { PublishLimit, PublishLimited } from './publish-limit.js'
 import type { PreviewUrlFor } from './preview.js'
 import type { MutationRenderer } from './rendering/generator.js'
 import type { Blog, Post } from './schema/index.js'
@@ -104,6 +105,8 @@ export interface SignupConfig {
   invites?: InvitePolicy
   /** Draft previews for a first post saved as a draft. */
   previewUrlFor?: PreviewUrlFor
+  /** Publishing pace for the first post (see ApiRouterConfig.publishLimit). */
+  publishLimit?: PublishLimit
 }
 
 export interface SignupResult {
@@ -115,7 +118,7 @@ export interface SignupResult {
    * was provided OR the hook threw OR no hook was wired. */
   emailSent: boolean
   /** The first post, when `post` was given and it was created. */
-  firstPost?: { post: Post; postUrl?: string; previewUrl?: string }
+  firstPost?: { post: Post; postUrl?: string; previewUrl?: string; limited?: PublishLimited }
   /** Why the first post wasn't created; the blog and key still were. */
   postError?: { code: string; message: string; details: Record<string, unknown> }
   /** Present when an invite code was given. */
@@ -220,9 +223,17 @@ export async function signupBlog(config: SignupConfig, rawInput: unknown): Promi
   let postError: SignupResult['postError']
   if (firstPostInput !== undefined) {
     try {
-      const { post, postUrl } = createPost(config.store, renderer, blog.id, firstPostInput)
+      const { post, postUrl, limited } = createPost(
+        config.store,
+        renderer,
+        blog.id,
+        firstPostInput,
+        {
+          publishLimit: config.publishLimit,
+        },
+      )
       const previewUrl = post.status === 'draft' ? config.previewUrlFor?.(blog, post) : undefined
-      firstPost = { post, postUrl, previewUrl }
+      firstPost = { post, postUrl, previewUrl, limited }
     } catch (err) {
       const env = mapErrorToEnvelope(err)
       postError = { code: env.code, message: env.message, details: env.details }
@@ -329,6 +340,7 @@ export function signupExtraFields(r: SignupResult): Record<string, unknown> {
           post: r.firstPost.post,
           ...(r.firstPost.postUrl !== undefined ? { post_url: r.firstPost.postUrl } : {}),
           ...(r.firstPost.previewUrl !== undefined ? { preview_url: r.firstPost.previewUrl } : {}),
+          ...(r.firstPost.limited !== undefined ? { limited: r.firstPost.limited } : {}),
         }
       : {}),
     ...(r.postError !== undefined ? { post_error: r.postError } : {}),
