@@ -6,6 +6,7 @@ import { blogFactNames, drainFactRender } from './facts.js'
 import { generateShortId, generateSlug } from './ids.js'
 import { autoExcerpt } from './rendering/excerpt.js'
 import { scanFacts, validatePostFacts } from './rendering/facts.js'
+import { placeUnderLimit, type PublishLimit, type PublishLimited } from './publish-limit.js'
 import type { MutationRenderer } from './rendering/generator.js'
 import { PostInputSchema, type Blog, type Post, type PostInput } from './schema/index.js'
 import { PostPatchSchema, type PostPatchInput } from './schema/index.js'
@@ -41,6 +42,20 @@ export type TranslationPolicy = (blog: Blog) => { ok: true } | { ok: false; reas
 
 export interface PostWriteOptions {
   translationPolicy?: TranslationPolicy
+  /**
+   * Host publishing pace (see publish-limit.ts). A write that would make
+   * a post live or schedule it, on a day already at the limit, stores it
+   * as a scheduled draft on the earliest day with room and returns
+   * `limited`. Absent: no limit.
+   */
+  publishLimit?: PublishLimit
+}
+
+/** What a post write returns. `limited` only when the publish limit moved the post. */
+export interface PostWriteResult {
+  post: Post
+  postUrl?: string
+  limited?: PublishLimited
 }
 
 /**
@@ -354,6 +369,28 @@ export function rethrowWithRecovery(original: unknown, failures: readonly unknow
 export const MAX_SCHEDULE_DAYS = 90
 
 /**
+ * Where the publish limit puts a post that wants to go live at `wantAt`
+ * (null: now). null = proceed as asked. Call inside the write transaction.
+ */
+function placeForWrite(
+  store: Store,
+  blog: Blog,
+  opts: PostWriteOptions | undefined,
+  wantAt: string | null,
+  selfId: string | null,
+) {
+  const now = Date.now()
+  return placeUnderLimit(
+    store,
+    blog,
+    opts?.publishLimit,
+    wantAt !== null ? Date.parse(wantAt) : now,
+    now + MAX_SCHEDULE_DAYS * 86_400_000,
+    selfId,
+  )
+}
+
+/**
  * Validate a requested publish time and return it normalised to UTC ISO.
  * It must be in the future and at most MAX_SCHEDULE_DAYS ahead, so a blog
  * can't queue up a year of posts in one call.
@@ -401,7 +438,7 @@ export function createPost(
   blogId: string,
   input: PostInput,
   opts?: PostWriteOptions,
-): { post: Post; postUrl?: string } {
+): PostWriteResult {
   const parsed = PostInputSchema.parse(input)
   // A scheduled post is stored as a draft until publishDuePosts flips it,
   // whatever `status` said (it defaults to "published").
@@ -454,8 +491,6 @@ export function createPost(
   // only the live tokens substituted (rendering/facts.ts materializePost).
   const excerpt =
     parsed.excerpt ?? (scanFacts(parsed.body).length > 0 ? null : autoExcerpt(parsed.body))
-  const now = new Date().toISOString()
-  const publishedAt = parsed.status === 'published' ? now : null
   const tagsJson = JSON.stringify(parsed.tags)
 
   // Step 5: transactional INSERT with preflight + narrow-match. The target
@@ -470,6 +505,15 @@ export function createPost(
         slug,
       })
     }
+    // Publish limit: over the host's pace, the post becomes a scheduled
+    // draft on the earliest day with room. Counted in this transaction so
+    // two writes can't both take the last slot.
+    const placed =
+      parsed.status === 'published' || publishAt !== null
+        ? placeForWrite(store, blog, opts, publishAt, null)
+        : null
+    const status = placed !== null ? 'draft' : parsed.status
+    const publishedAt = status === 'published' ? new Date().toISOString() : null
     adoptIntoGroup(store, blog, link)
     if (link.group !== null) assertLanguageFree(store, blogId, link.group, language!, id)
     try {
@@ -489,7 +533,7 @@ export function createPost(
           parsed.body,
           excerpt,
           tagsJson,
-          parsed.status,
+          status,
           parsed.seoTitle ?? null,
           parsed.seoDescription ?? null,
           parsed.author ?? null,
@@ -497,7 +541,7 @@ export function createPost(
           language,
           link.group,
           publishedAt,
-          publishAt,
+          placed?.publishAt ?? publishAt,
         )
     } catch (e) {
       if (isPostSlugConflict(e)) {
@@ -509,8 +553,11 @@ export function createPost(
       }
       throw e
     }
+    return placed?.limited
   })
-  tx()
+  // IMMEDIATE takes the write lock before the count, so another process
+  // writing the same file can't count the same free slot.
+  const limited = opts?.publishLimit !== undefined ? tx.immediate() : tx()
 
   // Hydrate the row we just wrote
   const post = rowToPost(
@@ -520,7 +567,7 @@ export function createPost(
   // Render (published only) with compensation on failure. renderBlogPosts
   // refreshes every sibling page's "More from this blog" block and, for
   // translations, the hreflang links and language switcher.
-  if (parsed.status === 'published') {
+  if (post.status === 'published') {
     try {
       renderer.renderPost(blogId, post)
       renderer.renderBlog(blogId)
@@ -559,7 +606,7 @@ export function createPost(
     return { post, postUrl: renderer.baseUrl + post.slug + '/' }
   }
 
-  return { post }
+  return limited !== undefined ? { post, limited } : { post }
 }
 
 /**
@@ -588,7 +635,7 @@ export function updatePost(
   slug: string,
   patch: PostPatchInput,
   opts?: PostWriteOptions,
-): { post: Post; postUrl?: string } {
+): PostWriteResult {
   const parsed = PostPatchSchema.parse(patch)
 
   // Ensure blog exists (throws BLOG_NOT_FOUND)
@@ -700,7 +747,7 @@ export function updatePost(
 
   // Determine published_at by transition (decision #21 preserves on pub→pub)
   const oldStatus = prior.status
-  const newStatus = merged.status
+  let newStatus = merged.status
   let publishedAt: string | null
   if (oldStatus === 'draft' && newStatus === 'published') {
     publishedAt = new Date().toISOString()
@@ -722,7 +769,19 @@ export function updatePost(
   // One transaction over both rows: adopt the target (if any), check the
   // group has no other post in this language, then write this post.
   const nowIso = new Date().toISOString()
-  store.db.transaction(() => {
+  const tx = store.db.transaction(() => {
+    // Publish limit: publishing a draft by hand, or setting a schedule,
+    // is counted like a new post (this one left out). Over the pace, the
+    // post stays a draft scheduled on the earliest day with room.
+    const placed =
+      (oldStatus === 'draft' && newStatus === 'published') || typeof parsed.publishAt === 'string'
+        ? placeForWrite(store, blog, opts, newStatus === 'published' ? null : publishAt, prior.id)
+        : null
+    if (placed !== null) {
+      newStatus = 'draft'
+      publishedAt = null
+      publishAt = placed.publishAt
+    }
     adoptIntoGroup(store, blog, link)
     if (link.group !== null) assertLanguageFree(store, blogId, link.group, language!, prior.id)
     writeSelf.run(
@@ -730,7 +789,7 @@ export function updatePost(
       merged.body,
       merged.excerpt ?? null,
       JSON.stringify(merged.tags),
-      merged.status,
+      newStatus,
       merged.seoTitle ?? null,
       merged.seoDescription ?? null,
       merged.author ?? null,
@@ -743,7 +802,9 @@ export function updatePost(
       blogId,
       slug,
     )
-  })()
+    return placed?.limited
+  })
+  const limited = opts?.publishLimit !== undefined ? tx.immediate() : tx()
 
   // Hydrate the updated row
   const updated = getPost(store, blogId, slug)
@@ -834,9 +895,10 @@ export function updatePost(
     rethrowWithRecovery(renderErr, failures)
   }
 
-  return newStatus === 'published'
-    ? { post: updated, postUrl: renderer.baseUrl + updated.slug + '/' }
-    : { post: updated }
+  if (newStatus === 'published') {
+    return { post: updated, postUrl: renderer.baseUrl + updated.slug + '/' }
+  }
+  return limited !== undefined ? { post: updated, limited } : { post: updated }
 }
 
 /**

@@ -2,6 +2,7 @@ import { Hono } from 'hono'
 import type { BrandPolicy } from '../blogs.js'
 import type { Store } from '../db/store.js'
 import type { TranslationPolicy } from '../posts.js'
+import type { PublishLimit } from '../publish-limit.js'
 import type { MutationRenderer } from '../rendering/generator.js'
 import type { Blog } from '../schema/index.js'
 import type { OnSignupHook } from '../signup.js'
@@ -50,6 +51,14 @@ export interface ApiRouterConfig {
    * Platform passes a plan check; self-hosted leaves unset (allowed).
    */
   translationPolicy?: TranslationPolicy
+  /**
+   * Optional publishing pace per blog, counted across every blog of the
+   * same owner (email). Over it, a post is scheduled for the earliest day
+   * with room instead of published, and the create/patch response carries
+   * `limited` saying when. Also applies to the signup's first post.
+   * Platform passes a plan check; self-hosted leaves unset (no limit).
+   */
+  publishLimit?: PublishLimit
   /**
    * Optional per-blog policy consulted when a blog patch sets a brand
    * field (`accentColor`, `logoUrl`, `faviconUrl`) to a new value. A

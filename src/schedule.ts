@@ -1,5 +1,6 @@
 import { getBlogInternal } from './blogs.js'
 import type { Store } from './db/store.js'
+import { SlopItError } from './errors.js'
 import { updatePost, type PostWriteOptions } from './posts.js'
 import type { MutationRenderer } from './rendering/generator.js'
 import type { Blog } from './schema/index.js'
@@ -7,6 +8,14 @@ import type { Blog } from './schema/index.js'
 export interface DuePublishResult {
   published: { blogId: string; slug: string }[]
   failed: { blogId: string; slug: string; error: string }[]
+  /**
+   * Due posts the host's publish limit held back (a schedule set before
+   * the limit, or one that lost its slot): still drafts, scheduled for
+   * `publishAt`. Usually a later day with room. With `retryAfterDays`, no
+   * day within MAX_SCHEDULE_DAYS had room: the post keeps its schedule
+   * and every run retries it. Empty when no `publishLimit` is passed.
+   */
+  rescheduled: { blogId: string; slug: string; publishAt: string; retryAfterDays?: number }[]
 }
 
 /**
@@ -15,6 +24,13 @@ export interface DuePublishResult {
  * through updatePost's normal draft→published path, so rendering,
  * compensation and the host's renderer wrappers (search pings) behave
  * exactly as for a hand publish; that path also clears the schedule.
+ *
+ * With a `publishLimit`, a due post whose day is already at the limit is
+ * moved to the earliest day with room (updatePost's limit path) and
+ * reported in `rescheduled`, neither published nor failed. If no day
+ * within MAX_SCHEDULE_DAYS has room (PUBLISH_LIMIT_FULL), the post keeps
+ * its schedule and is reported in `rescheduled` with `retryAfterDays`:
+ * every run retries it, and it goes out as soon as a day opens.
  *
  * A post that fails to publish (a render error, a fact deleted since) has
  * its schedule cleared and stays a draft, so it isn't retried every
@@ -28,18 +44,34 @@ export function publishDuePosts(
   const now = (opts?.now ?? new Date()).toISOString()
   const due = store.db
     .prepare(
-      `SELECT blog_id, slug FROM posts
+      `SELECT blog_id, slug, publish_at FROM posts
         WHERE status = 'draft' AND publish_at IS NOT NULL AND publish_at <= ?
         ORDER BY publish_at, rowid`,
     )
-    .all(now) as { blog_id: string; slug: string }[]
-  const result: DuePublishResult = { published: [], failed: [] }
-  for (const { blog_id: blogId, slug } of due) {
+    .all(now) as { blog_id: string; slug: string; publish_at: string }[]
+  const result: DuePublishResult = { published: [], failed: [], rescheduled: [] }
+  for (const { blog_id: blogId, slug, publish_at: publishAt } of due) {
     try {
       const blog = getBlogInternal(store, blogId)
-      updatePost(store, rendererFor(blog), blogId, slug, { status: 'published' }, opts)
-      result.published.push({ blogId, slug })
+      const { limited } = updatePost(
+        store,
+        rendererFor(blog),
+        blogId,
+        slug,
+        { status: 'published' },
+        opts,
+      )
+      if (limited !== undefined)
+        result.rescheduled.push({ blogId, slug, publishAt: limited.publishAt })
+      else result.published.push({ blogId, slug })
     } catch (e) {
+      // No free day within the horizon: not a failure. The post keeps its
+      // schedule (nothing was written) and the next run tries again.
+      if (e instanceof SlopItError && e.code === 'PUBLISH_LIMIT_FULL') {
+        const retryAfterDays = e.details.retryAfterDays as number
+        result.rescheduled.push({ blogId, slug, publishAt, retryAfterDays })
+        continue
+      }
       const error = e instanceof Error ? e.message : String(e)
       console.error(`[slopit] scheduled publish failed for ${blogId}/${slug}:`, e)
       store.db

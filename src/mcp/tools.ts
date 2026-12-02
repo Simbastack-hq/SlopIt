@@ -188,12 +188,17 @@ export function registerTools(server: McpServer, config: McpServerConfig): void 
         const { blog_id: _blogId, idempotency_key: _idem, ...postInput } = args
         void _blogId
         void _idem
-        const { post, postUrl } = createPost(config.store, renderer, ctx.blog!.id, postInput, {
-          translationPolicy: config.translationPolicy,
-        })
+        const { post, postUrl, limited } = createPost(
+          config.store,
+          renderer,
+          ctx.blog!.id,
+          postInput,
+          { translationPolicy: config.translationPolicy, publishLimit: config.publishLimit },
+        )
         return {
           post,
           ...(postUrl !== undefined ? { post_url: postUrl } : {}),
+          ...(limited !== undefined ? { limited } : {}),
           ...previewFields(config.previewUrlFor, ctx.blog!, post),
           ...nextPostFields(config.store, post, false),
         }
@@ -235,17 +240,18 @@ export function registerTools(server: McpServer, config: McpServerConfig): void 
       (args, ctx) => {
         const renderer = config.rendererFor(ctx.blog!)
         const before = postStatusBefore(config.store, ctx.blog!.id, args.slug)
-        const { post, postUrl } = updatePost(
+        const { post, postUrl, limited } = updatePost(
           config.store,
           renderer,
           ctx.blog!.id,
           args.slug,
           args.patch,
-          { translationPolicy: config.translationPolicy },
+          { translationPolicy: config.translationPolicy, publishLimit: config.publishLimit },
         )
         return {
           post,
           ...(postUrl !== undefined ? { post_url: postUrl } : {}),
+          ...(limited !== undefined ? { limited } : {}),
           ...previewFields(config.previewUrlFor, ctx.blog!, post),
           ...nextPostFields(config.store, post, before === 'published'),
         }
