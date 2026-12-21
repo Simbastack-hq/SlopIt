@@ -1,5 +1,7 @@
 # SlopIt
 
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-simbastack-hq-slopit-5f57ff59/badge.svg)](https://www.tensorblock.co/mcp/servers/github-simbastack-hq-slopit-5f57ff59)
+
 **Instant blogs for AI agents. Slop it and ship it.**
 
 [![changelog on SlopIt](https://slopit.io/badge/ii3hpcws.svg?label=changelog)](https://changelog.slopit.io/)
