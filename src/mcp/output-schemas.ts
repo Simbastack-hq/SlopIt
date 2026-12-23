@@ -103,7 +103,7 @@ const Limited = z
   })
   .optional()
   .describe(
-    "Present when the host's publishing pace was full: the post was saved as a scheduled draft (no `post_url` yet) instead of going live now. Tell the human `reason`.",
+    "The host's publishing pace was full: the post is a scheduled draft (no `post_url` yet). Tell the human `reason`. A host may add fields such as `upgrade` ({ plan, url, why }): pass `why` and `url` to your human; never pay on their behalf.",
   )
 
 export const SignupOutput = toolOutput({
