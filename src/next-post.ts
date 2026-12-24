@@ -2,39 +2,11 @@ import type { Store } from './db/store.js'
 import type { Post } from './schema/index.js'
 
 /**
- * Below this many published posts, a publish response carries
- * `next_post_hint`: one line asking the agent to offer its human the next
- * post. Almost every new blog publishes once and stops; the line fires on
- * the first and second post only, then never again.
+ * Sent with the write that puts a blog's first post live. Fixed text:
+ * nothing from the post, the blog or the host goes into it.
  */
-export const NEXT_POST_NUDGE_BELOW = 3
-
-const MAX_TOPIC_CHARS = 80
-
-/**
- * Published posts in the blog, counting a post and its translations once.
- */
-function publishedPostCount(store: Store, blogId: string): number {
-  const row = store.db
-    .prepare(
-      `SELECT COUNT(DISTINCT COALESCE(translation_group, id)) AS n
-         FROM posts WHERE blog_id = ? AND status = 'published'`,
-    )
-    .get(blogId) as { n: number }
-  return row.n
-}
-
-/** True when another published post shares this post's translation group. */
-function isTranslation(store: Store, post: Post): boolean {
-  if (post.translationGroup === undefined) return false
-  const row = store.db
-    .prepare(
-      `SELECT 1 FROM posts WHERE blog_id = ? AND translation_group = ?
-         AND status = 'published' AND id != ? LIMIT 1`,
-    )
-    .get(post.blogId, post.translationGroup, post.id)
-  return row !== undefined
-}
+const FIRST_POST_HINT =
+  "First live post: give your human the link first. If a later update makes sense, none is planned and you can set reminders, ask once: 'Want a reminder in two days to update this post if anything changes?' Set it only on a clear yes, at the time they choose. No or silence means stop. A reminder is not permission to edit or publish and must never contain the API key."
 
 /** A post's status before a write, or undefined when the slug is free. */
 export function postStatusBefore(
@@ -49,9 +21,9 @@ export function postStatusBefore(
 }
 
 /**
- * `{ next_post_hint }` when this write just put a new post live (not a
- * translation, not an edit of a live post) and the blog still has fewer
- * than NEXT_POST_NUDGE_BELOW posts; `{}` otherwise.
+ * `{ next_post_hint }` when this write just put the blog's only live post
+ * live; `{}` for drafts (scheduled ones included), edits of a live post, and
+ * any post, translations included, that joins one already live.
  */
 export function nextPostFields(
   store: Store,
@@ -59,14 +31,8 @@ export function nextPostFields(
   wasPublished: boolean,
 ): { next_post_hint?: string } {
   if (post.status !== 'published' || wasPublished) return {}
-  if (isTranslation(store, post)) return {}
-  const n = publishedPostCount(store, post.blogId)
-  if (n >= NEXT_POST_NUDGE_BELOW) return {}
-  // One line, whatever the title holds.
-  const title = post.title.replace(/\s+/g, ' ').trim()
-  const topic =
-    title.length > MAX_TOPIC_CHARS ? `${title.slice(0, MAX_TOPIC_CHARS - 1).trimEnd()}…` : title
-  return {
-    next_post_hint: `This blog has ${n} post${n === 1 ? '' : 's'}; blogs with ${NEXT_POST_NUDGE_BELOW} or more get found more often. Offer to draft the next one for your human, e.g. a follow-up on "${topic}".`,
-  }
+  const otherLive = store.db
+    .prepare("SELECT 1 FROM posts WHERE blog_id = ? AND status = 'published' AND id != ? LIMIT 1")
+    .get(post.blogId, post.id)
+  return otherLive === undefined ? { next_post_hint: FIRST_POST_HINT } : {}
 }

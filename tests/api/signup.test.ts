@@ -15,6 +15,7 @@ describe('POST /signup', () => {
       bugReportUrl?: string
       termsUrl?: string
       requireEmail?: boolean
+      previewUrlFor?: () => string
     } = {},
   ) => {
     const renderer = createRenderer({
@@ -74,6 +75,43 @@ describe('POST /signup', () => {
     expect(body).not.toHaveProperty('terms_url')
     expect(body._links.view).toBe('https://blog.example/')
     expect(body._links.bridge).toBe('https://api.example/bridge/report_bug')
+  })
+
+  // The opening line must match what signup did with `post`: a saved post is
+  // never offered for reposting, and only a draft is the agent's to publish.
+  const publishAt = new Date(Date.now() + 86_400_000).toISOString()
+  const brokenPreview = () => {
+    throw new Error('preview signer down')
+  }
+  it.each([
+    { state: 'live', post: {}, names: 'https://blog.example/hi/', saved: true },
+    { state: 'draft', post: { status: 'draft' }, names: '/posts/hi ', saved: true },
+    { state: 'scheduled', post: { publishAt }, names: publishAt, saved: true },
+    { state: 'failed', post: { body: '{{fact:x}}' }, names: 'only if they agree', saved: false },
+    {
+      state: 'failed, draft saved',
+      post: { status: 'draft' },
+      previewUrlFor: brokenPreview,
+      names: '/posts/hi ',
+      saved: true,
+    },
+  ])('onboarding_text opens with the first post: $state', async (c) => {
+    const res = await makeApp({ previewUrlFor: c.previewUrlFor }).request('/signup', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'first', post: { title: 'Hi', body: 'b', ...c.post } }),
+    })
+    expect(res.status).toBe(200)
+    const body = (await res.json()) as { onboarding_text: string; post_error?: unknown }
+    const failed = c.state.startsWith('failed')
+    expect(body.post_error !== undefined).toBe(failed)
+    const opening = body.onboarding_text.split('\n')[0]
+    expect(opening).toContain(c.names)
+    expect(opening.includes('post_error')).toBe(failed)
+    expect(opening.includes('post it again')).toBe(c.saved)
+    expect(opening.includes('PATCH')).toBe(c.names === '/posts/hi ')
+    // The success reply stays conditional whatever happened.
+    expect(body.onboarding_text).toMatch(/only if a post is live.*\n.*Published my first post/i)
   })
 
   it('includes terms_url when configured', async () => {
