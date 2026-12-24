@@ -106,6 +106,13 @@ const Limited = z
     "The host's publishing pace was full: the post is a scheduled draft (no `post_url` yet). Tell the human `reason`. A host may add fields such as `upgrade` ({ plan, url, why }): pass `why` and `url` to your human; never pay on their behalf.",
   )
 
+const NextPostHint = z
+  .string()
+  .optional()
+  .describe(
+    "Guidance for you, the agent, present only when this call put the blog's first post live: share the link, then offer at most one reminder to update the post, set only if the human says yes.",
+  )
+
 export const SignupOutput = toolOutput({
   blog_id: z.string().optional().describe('Pass as blog_id to every other tool.'),
   blog_url: z.string().optional().describe('Live URL of the blog.'),
@@ -126,6 +133,7 @@ export const SignupOutput = toolOutput({
   post: PostShape.optional().describe('The first post, when `post` was given and it was created.'),
   post_url: z.string().optional().describe("The first post's live URL. Give it to the human."),
   limited: Limited,
+  next_post_hint: NextPostHint,
   preview_url: z
     .string()
     .optional()
@@ -134,7 +142,7 @@ export const SignupOutput = toolOutput({
     .looseObject({ code: z.string(), message: z.string() })
     .optional()
     .describe(
-      'Why the first post failed. The blog and key were still created: retry with create_post.',
+      'Why the first post failed. The blog and key were still created, and the post may have been saved: check list_posts (published and drafts) and never post it twice. If it is not there, retry with create_post only if the human agrees.',
     ),
   invite: z
     .looseObject({ applied: z.boolean(), note: z.string().optional() })
@@ -164,12 +172,7 @@ export const PostWriteOutput = toolOutput({
     .describe('Live URL of the post. Present only when it is published.'),
   preview_url: PreviewUrl,
   limited: Limited,
-  next_post_hint: z
-    .string()
-    .optional()
-    .describe(
-      "One line for you, the agent, on a young blog's first posts: offer your human the next post.",
-    ),
+  next_post_hint: NextPostHint,
 })
 
 export const PostOutput = toolOutput({ post: PostShape.optional(), preview_url: PreviewUrl })

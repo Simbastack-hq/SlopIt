@@ -1,4 +1,4 @@
-import type { Blog } from './schema/index.js'
+import type { Blog, Post } from './schema/index.js'
 
 export interface OnboardingInputs {
   blog: Blog
@@ -24,14 +24,45 @@ export interface OnboardingInputs {
   // must not suggest replacing the blog with a fresh signup.
   firstPostCreated?: boolean
   inviteUsed?: boolean
+  // The post this signup saved, as stored; `url` only when it went live.
+  firstPost?: { slug: string; status: Post['status']; publishAt: string | null; url?: string }
+  // The response carries `post_error`. A post may still have been saved.
+  firstPostError?: boolean
 }
 
 /**
- * Pure generator. Produces an imperative onboarding block (Proof-style)
+ * The one line that depends on what signup did with its `post`: where that
+ * post stands and what to do about it. A post that was saved, even behind
+ * a `post_error`, must never get a second one in its place.
+ */
+function firstPostOpening(inputs: OnboardingInputs): string {
+  const { blog, baseUrl, mcpEndpoint, firstPost, firstPostError } = inputs
+  const error = firstPostError === true ? ' Tell the user what `post_error` says.' : ''
+
+  if (firstPost === undefined) {
+    return error === ''
+      ? 'You have a SlopIt blog with no posts yet. Ask the user what to write about, and publish only once the user has approved it.'
+      : `You have a SlopIt blog, but its first post was not saved.${error} Retry that post only if they agree.`
+  }
+  const { slug, status, publishAt, url } = firstPost
+  if (status === 'published') {
+    return url !== undefined
+      ? `You have a SlopIt blog. Its first post is live, so don't post it again: ${url}`
+      : `You have a SlopIt blog. Its first post "${slug}" is saved but may not be live.${error} Check the blog URL for it; don't post it again.`
+  }
+  if (publishAt !== null) {
+    return `You have a SlopIt blog. Its first post "${slug}" is not live yet: it goes live by itself at ${publishAt}.${error} Don't publish it early, replace it or post it again.`
+  }
+  const mcp = mcpEndpoint !== undefined ? ' (MCP: update_post)' : ''
+  return `You have a SlopIt blog. Its first post "${slug}" is a draft, not live.${error} Don't replace it or post it again: once the user approves it, PATCH ${baseUrl}/blogs/${blog.id}/posts/${slug} with {"status":"published"}${mcp}.`
+}
+
+/**
+ * Pure generator. Produces the onboarding block (Proof-style)
  * the platform returns in POST /signup's response. Structural guarantees
- * (imperative opening, labeled identifier lines, HTTP path + optional MCP
- * path, remember-this-blog pointer, expected-reply phrase,
- * progressive-disclosure More: section) are
+ * (an opening that says where the first post stands, labeled identifier
+ * lines, HTTP path + optional MCP path, remember-this-blog pointer, reply
+ * step, progressive-disclosure More: section) are
  * tested in tests/onboarding.test.ts. No slopit.io literals — all URLs
  * arrive as inputs.
  */
@@ -56,9 +87,7 @@ export function generateOnboardingBlock(inputs: OnboardingInputs): string {
 
   const lines: string[] = []
 
-  lines.push(
-    'You have a SlopIt blog. Publish your first post right now to verify everything works.',
-  )
+  lines.push(firstPostOpening(inputs))
   lines.push('')
   lines.push(`Your blog:   ${blogUrl}`)
   lines.push(`API key:     ${apiKey}`)
@@ -92,24 +121,26 @@ export function generateOnboardingBlock(inputs: OnboardingInputs): string {
   }
 
   lines.push('')
-  lines.push('Step 1 — publish (pick one path):')
+  lines.push('Step 1 — publish each new post only once the user has approved it. No test or filler')
+  lines.push('  posts (pick one path):')
   lines.push('')
   lines.push('  HTTP:')
   lines.push(`    POST ${baseUrl}/blogs/${blog.id}/posts`)
   lines.push(`    Authorization: Bearer ${apiKey}`)
   lines.push('    Content-Type: application/json')
-  lines.push('    {"title":"Hello from SlopIt","body":"# First post\\n\\nShipped."}')
+  lines.push('    {"title":"<title>","body":"<markdown>"}')
 
   if (mcpEndpoint !== undefined) {
     lines.push('')
     lines.push('  MCP:')
-    lines.push(
-      `    create_post(blog_id="${blog.id}", title="Hello from SlopIt", body="# First post\\n\\nShipped.")`,
-    )
+    lines.push(`    create_post(blog_id="${blog.id}", title="<title>", body="<markdown>")`)
   }
 
   lines.push('')
-  lines.push('Step 2 — fetch the returned URL and confirm it renders.')
+  lines.push(
+    "Step 2 — once a post is live, fetch its URL and confirm it renders. If it doesn't, tell the",
+  )
+  lines.push("  user; don't post it again.")
   lines.push('')
   // Step 3: a pointer the harness reads on later runs, so "write a post"
   // next week lands here without a new signup. It names WHERE the key is,
@@ -136,8 +167,15 @@ export function generateOnboardingBlock(inputs: OnboardingInputs): string {
   if (skillUrl !== undefined) lines.push(`    Instructions: ${skillUrl}`)
   lines.push('    API key: in <where you stored it>. Never commit it.')
   lines.push('')
-  lines.push('Step 4 — reply to the user exactly:')
+  lines.push('Step 4 — reply to the user. Only if a post is live, start with its URL:')
   lines.push('  "Published my first post to SlopIt: <url>"')
+  lines.push(
+    '  If the response that put it live has `next_post_hint`, follow it once, after the URL.',
+  )
+  lines.push(
+    '  Otherwise say where things stand, with the `preview_url` or `limited` reason if this',
+  )
+  lines.push('  response has one.')
   lines.push('')
   lines.push('More:')
   lines.push(`  - Schema: ${schemaUrl}`)

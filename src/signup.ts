@@ -2,6 +2,7 @@ import { z } from 'zod'
 import { createApiKey, createBlog } from './blogs.js'
 import { mapErrorToEnvelope } from './envelope.js'
 import { SlopItError } from './errors.js'
+import { nextPostFields } from './next-post.js'
 import { generateOnboardingBlock } from './onboarding.js'
 import { createPost } from './posts.js'
 import type { PublishLimit, PublishLimited } from './publish-limit.js'
@@ -118,7 +119,13 @@ export interface SignupResult {
    * was provided OR the hook threw OR no hook was wired. */
   emailSent: boolean
   /** The first post, when `post` was given and it was created. */
-  firstPost?: { post: Post; postUrl?: string; previewUrl?: string; limited?: PublishLimited }
+  firstPost?: {
+    post: Post
+    postUrl?: string
+    previewUrl?: string
+    limited?: PublishLimited
+    nextPostHint?: string
+  }
   /** Why the first post wasn't created; the blog and key still were. */
   postError?: { code: string; message: string; details: Record<string, unknown> }
   /** Present when an invite code was given. */
@@ -233,19 +240,26 @@ export async function signupBlog(config: SignupConfig, rawInput: unknown): Promi
         },
       )
       const previewUrl = post.status === 'draft' ? config.previewUrlFor?.(blog, post) : undefined
-      firstPost = { post, postUrl, previewUrl, limited }
+      const nextPostHint = nextPostFields(config.store, post, false).next_post_hint
+      firstPost = { post, postUrl, previewUrl, limited, nextPostHint }
     } catch (err) {
       const env = mapErrorToEnvelope(err)
       postError = { code: env.code, message: env.message, details: env.details }
     }
   }
-  // Whether the blog now holds a post, read from the table rather than
-  // from `firstPost`: a draft can be saved and a later step (the preview
-  // link) still throw, leaving a post behind a `post_error`.
-  const postSaved =
-    firstPostInput !== undefined &&
-    config.store.db.prepare('SELECT 1 FROM posts WHERE blog_id = ? LIMIT 1').get(blog.id) !==
-      undefined
+  // The post the blog now holds, read from the table rather than from
+  // `firstPost`: a draft can be saved and a later step (the preview link)
+  // still throw, leaving a post behind a `post_error`.
+  const savedPost =
+    firstPostInput === undefined
+      ? undefined
+      : (config.store.db
+          .prepare(
+            'SELECT slug, status, publish_at AS publishAt FROM posts WHERE blog_id = ? LIMIT 1',
+          )
+          .get(blog.id) as
+          | { slug: string; status: Post['status']; publishAt: string | null }
+          | undefined)
 
   const onboardingText = generateOnboardingBlock({
     blog,
@@ -261,7 +275,9 @@ export async function signupBlog(config: SignupConfig, rawInput: unknown): Promi
     emailProvided: email !== null,
     emailSent,
     nameAutoAssigned,
-    firstPostCreated: postSaved,
+    firstPostCreated: savedPost !== undefined,
+    firstPost: savedPost && { ...savedPost, url: firstPost?.postUrl },
+    firstPostError: postError !== undefined,
     // Any invite that passed `check` reached `redeem`, which may have
     // consumed it even if it then threw.
     inviteUsed: inviteCode !== undefined,
@@ -330,8 +346,8 @@ function createAutoNamedBlog(
 
 /**
  * The signup extras as response fields, shared by REST and MCP:
- * `post` + `post_url` (or `preview_url` for a draft), `post_error`, `invite`,
- * `name_auto_assigned`, `found_via`.
+ * `post` + `post_url` + `next_post_hint` (or `preview_url` for a draft),
+ * `post_error`, `invite`, `name_auto_assigned`, `found_via`.
  */
 export function signupExtraFields(r: SignupResult): Record<string, unknown> {
   return {
@@ -341,6 +357,9 @@ export function signupExtraFields(r: SignupResult): Record<string, unknown> {
           ...(r.firstPost.postUrl !== undefined ? { post_url: r.firstPost.postUrl } : {}),
           ...(r.firstPost.previewUrl !== undefined ? { preview_url: r.firstPost.previewUrl } : {}),
           ...(r.firstPost.limited !== undefined ? { limited: r.firstPost.limited } : {}),
+          ...(r.firstPost.nextPostHint !== undefined
+            ? { next_post_hint: r.firstPost.nextPostHint }
+            : {}),
         }
       : {}),
     ...(r.postError !== undefined ? { post_error: r.postError } : {}),
