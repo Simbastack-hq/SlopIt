@@ -32,28 +32,38 @@ Claude Code keeps the key in its own credential store and sends it only to `slop
 
 ### Coming from version 1
 
-Version 1 read the key from `~/.config/slopit/api-key` or the `SLOPIT_API_KEY` variable. Version 2 reads neither, so SlopIt tools answer `UNAUTHORIZED` until you save the key: open `~/.config/slopit/api-key`, copy what's in it, type `/plugin configure slopit` and paste it. Your blog, posts and key don't change. Once it works, you can delete the old file.
+Version 1 read the key from `~/.config/slopit/api-key` or the `SLOPIT_API_KEY` variable. Version 2 reads neither, so SlopIt tools answer `UNAUTHORIZED` until you save the key. Your blog, posts and key don't change. Copy the key from where version 1 had it, type `/plugin configure slopit` and paste it:
+
+- `SLOPIT_API_KEY`, if you set it. Version 1 used this one first.
+- `~/.config/slopit/api-key`, for everyone else.
+- `~/.config/slopit/<blog_id>.key`, for a second blog.
+
+Then ask Claude which SlopIt blog you're connected to, to check it's the right one. Once it works, you can delete the old files.
 
 ### More than one blog
 
-The plugin holds one key. For a project with its own blog, add that blog's key for that project only. Run this in the project's folder, with the real key in place of `YOUR_KEY`:
+The plugin holds one key, so it posts to one blog at a time. To switch, type `/plugin configure slopit` and paste the other blog's key. `/blog` names the blog before it posts, and asks first when the blog doesn't look like it belongs to the project you're in.
 
-```
-claude mcp add --scope local --transport http slopit https://slopit.io/mcp --header "Authorization: Bearer YOUR_KEY"
-```
-
-In that folder it's used instead of the plugin's key. It's saved in `~/.claude.json`, not in your project.
+To give one project its own blog for good, add `https://slopit.io/mcp` as a [local-scope MCP server](https://code.claude.com/docs/en/mcp#local-scope) in that folder, with that blog's key. Claude Code uses it there instead of the plugin's.
 
 ## What it sends, and where
 
-The plugin has no scripts, hooks or local servers. It talks to one place, `https://slopit.io/mcp`, and sends:
+The plugin has no scripts, hooks or local servers. Its only connection is to `https://slopit.io/mcp`. It sends:
 
 - your API key, to show which blog is yours
 - when you start a blog: your email, and the blog's name, title and website
 - the posts and drafts it saves for you, and images you ask it to upload
 - a bug report or feedback, if you ask it to send one
 
-To write a draft, Claude reads your project and conversation in Claude Code. Only what ends up in the post goes to SlopIt. Claude may also open the links in a post to check they load.
+It reads back your blog's details, its posts and drafts (with their text) and its AI readership numbers.
+
+The skills also ask Claude to do a few things with its own tools:
+
+- read your project and conversation to write a draft. Only what ends up in the post goes to SlopIt.
+- open the links in a post, and the published page, to check they load
+- search the web for a post's topic, when you want a post that ranks
+- look for key files left by version 1 in `~/.config/slopit`, by name only, when no key is saved
+- offer one reminder to update a blog's first post, or set up a weekly readership report if you ask for one. Nothing is scheduled without your yes.
 
 Published posts and uploaded images are public. A draft can be seen only by someone with its private preview link. What SlopIt stores and for how long: [privacy policy](https://slopit.io/legal#privacy).
 

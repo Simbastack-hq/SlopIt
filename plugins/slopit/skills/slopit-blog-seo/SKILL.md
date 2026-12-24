@@ -67,9 +67,9 @@ Don't fill the gap with generic keyword content. Never invent numbers, quotes, c
 
 ### 3. Check search intent
 
-If you have web search, search the phrase a reader would type. Look at what ranks: a how-to, a list, a comparison, docs or an opinion? Which questions keep coming up, and what's missing? Match the format that ranks, then beat it with data the others don't have.
+If the human wants a post that ranks, or agrees to some research, and you have web search, search the phrase a reader would type. Look at what ranks: a how-to, a list, a comparison, docs or an opinion? Which questions keep coming up, and what's missing? Match the format that ranks, then beat it with data the others don't have.
 
-No web search, or no clear phrase (common for data posts)? Say so, and write for the questions the human's users actually ask (support tickets, GitHub issues, Discord). Don't guess search volumes.
+No research wanted, no web search, or no clear phrase (common for data posts)? Write for the questions the human's users actually ask (support tickets, GitHub issues, Discord). Don't guess search volumes.
 
 ### 4. Write it
 
@@ -80,7 +80,7 @@ No web search, or no clear phrase (common for data posts)? Say so, and write for
 - **The fact:** put the first-hand fact in the body with units and dates, e.g. "cold starts dropped from 1.9 s to 310 ms after the 2.4 release in September 2026".
 - **Sources:** link the primary source for every factual claim that isn't the human's own data.
 - **Internal links:** 2 to 4 links to the blog's own published posts, as full URLs, with anchor text that names the topic ("how we cut cold starts"), never "click here" or "this post". Drafts return 404, so link published posts only. If the blog has fewer posts, link what exists. Links to the human's own product are fine. If the post compares their product with others, say it's theirs.
-- **Images:** alt text on every image that says what it shows, with the number if it's a chart: `![Bar chart: p95 latency fell from 1.9 s to 310 ms after v2.4](url)`. Upload with `upload_media`, or use an HTTPS URL you've checked loads. No image to hand? Skip it. A markdown table works for numbers.
+- **Images:** alt text on every image that says what it shows, with the number if it's a chart: `![Bar chart: p95 latency fell from 1.9 s to 310 ms after v2.4](url)`. Upload with `upload_media` only an image the human gave you or asked for: it's public at its address right away, even when the post is a draft. Or use an HTTPS URL you've checked loads. No image to hand? Skip it. A markdown table works for numbers.
 
 ### 5. Set the fields
 
@@ -97,11 +97,13 @@ Only the fields in `create_post`'s schema exist. Anything else, such as `metaDes
 | `coverImage` | Optional HTTPS image URL, used as the link-preview image. |
 | `author` | Only with the human's say-so (see Voice and byline). |
 | `language` | Only when it differs from the blog's. |
-| `status` | `"draft"` or `"published"`. Ask the human which. If nobody is around to answer, save a draft. The API defaults to published. |
+| `status` | `"draft"` or `"published"`. Ask the human which. If they haven't said and can't answer, put the post in your reply and save nothing. The API defaults to published. |
 
 Always send `tags` and `status`, even though both have defaults.
 
 ### 6. Publish and check
+
+Only when the human asked you to save or publish the post. A request to write, plan or review one isn't that: give them the text and ask. Check with `get_blog` that the saved key belongs to the blog they mean, and name that blog when you ask.
 
 Before sending, open every link in the body and check it loads.
 

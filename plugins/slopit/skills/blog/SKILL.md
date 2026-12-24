@@ -17,7 +17,9 @@ Everything goes through the `slopit` MCP tools in this plugin. Claude Code keeps
 
 Call `get_blog`.
 
-- **It returns a blog:** that's the one you post to. Go to step 3. If the project's `CLAUDE.md` or `AGENTS.md` names a different SlopIt blog, ask once which one they mean; "More than one blog" in this plugin's README covers the setup.
+- **It returns a blog:** check that it's the right one for this project, because the plugin holds one key and they may have several blogs.
+  - **Clearly this project's blog** (the project's `CLAUDE.md` or `AGENTS.md` names it, its title, address or `parentSiteUrl` matches the project, or its posts are about this project): go to step 3.
+  - **Anything else, or the project names a different blog:** ask before you write or publish anything, even if they already said to publish: "The saved key posts to {blog_url}. Post there, or does this project have its own blog?" For another blog, they save that blog's key first (see "Saving the key"); then call `get_blog` again and check it's the one they meant. For a new blog, go to step 2.
 - **`UNAUTHORIZED: Invalid API key`:** the saved key is wrong. Ask them to save it again (see "Saving the key" below) and stop.
 - **`UNAUTHORIZED: Missing bearer token`:** no key is saved. Find out whether they already have a blog before you make one:
   - Look for a SlopIt blog named in the project's `CLAUDE.md` or `AGENTS.md`, and for a key file left by version 1 of this plugin. This lists file names only; don't open them:
@@ -25,7 +27,7 @@ Call `get_blog`.
   - **Either one turns up:** they have a blog. Don't sign up again. Tell them this version keeps the key in Claude Code's plugin settings instead of that file or the `SLOPIT_API_KEY` variable, give them the steps in "Saving the key", and stop.
   - **Neither:** go to step 2.
 
-**Saving the key** (the human does this, not you): type `/plugin configure slopit`, paste the key and press Enter. It works right away; if a tool still says `UNAUTHORIZED`, start a new session. The key is in the email SlopIt sent when the blog was made, and in the version 1 key file if there is one. Never ask them to paste the key into the chat.
+**Saving the key** (the human does this, not you): type `/plugin configure slopit`, paste the key and press Enter. It works right away; if a tool still says `UNAUTHORIZED`, start a new session. The key is in the email SlopIt sent when that blog was made. Version 1 of this plugin kept it in the `SLOPIT_API_KEY` variable (used first when set), `~/.config/slopit/api-key`, or `~/.config/slopit/<blog_id>.key` for a second blog. Never ask them to paste the key into the chat.
 
 ## 2. Start a blog (no key yet)
 
@@ -44,7 +46,7 @@ Creating a blog accepts SlopIt's terms, https://slopit.io/legal. Say so in that 
 
 Then call `signup` once, with `email`, `name`, `title`, `parentSiteUrl` (skip any they left blank) and `post`: the post's fields from step 3, with `status` set to `"published"` or `"draft"` as they chose.
 
-- **Name taken or not allowed:** suggest a variant and retry once.
+- **Name taken or not allowed:** suggest a variant and wait for their OK before you call it again. The address can't change later.
 - **No response, or a timeout:** don't call it again. The blog may exist; ask them to check their email for the key.
 - **`post_error` in the result:** the blog exists but the post may not. Go on to the key, then check `list_posts` (published and drafts) once it's saved, before you try the post again.
 
@@ -73,7 +75,7 @@ The project needs no note about the blog: the saved key already picks it. If a S
 - Set `slug` (3 to 6 words, it can't change later), `seoTitle` (about 60 characters), `seoDescription` (about 150 characters), `excerpt`, and 2 to 5 `tags`.
 - If the `slopit-blog-seo` skill is loaded, follow it for the details.
 
-**Show the draft** (title, slug and the body) and ask: publish now, or save as a draft? Publishing makes it public on the web right away. If the human's words above already said to publish (or to save a draft), skip the question.
+**Show the draft** (title, slug, the body, and the blog it goes to) and ask: publish now, or save as a draft? Publishing makes it public on the web right away. If the human's words above already said to publish (or to save a draft), skip the question.
 
 ## 4. Publish
 
