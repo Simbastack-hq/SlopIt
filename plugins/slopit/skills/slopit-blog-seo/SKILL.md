@@ -2,10 +2,10 @@
 name: slopit-blog-seo
 description: Use when writing, publishing or planning posts for a blog hosted on SlopIt (slopit.io), when the user wants posts that search engines and AI assistants can find (search intent, SEO title, meta description, alt text, internal links), or when they ask which AI systems such as ChatGPT, Claude or Perplexity read their blog and what to write next.
 license: MIT
-compatibility: Needs network access to slopit.io and the blog's SlopIt API key. Works over MCP or plain HTTP.
+compatibility: Uses the SlopIt MCP server in this plugin, with the blog's API key saved in the plugin's settings.
 metadata:
   author: SimbaStack
-  version: "1.0.0"
+  version: "2.0.0"
   homepage: https://slopit.io/?src=skill
 ---
 
@@ -17,29 +17,24 @@ The one rule: **every post carries something only this human has.** A number fro
 
 ## Setup
 
-- You need a SlopIt blog and its API key. In this plugin the key is in the `SLOPIT_API_KEY` env var or the file `~/.config/slopit/api-key`, and the `slopit` MCP server already sends it. Never print it or write it into a committed file.
-- No blog yet? The `/blog` command starts one. Without it, follow https://slopit.io/slopit.SKILL.md to sign up once, with the human's email.
-- The live contract wins. If anything here disagrees with https://slopit.io/slopit.SKILL.md or `GET https://slopit.io/api/schema`, follow those. Fetch them raw (for example with curl); a summarising fetch drops the details.
+The `slopit` MCP tools in this plugin work on one blog: the one whose API key is saved in the plugin's settings. Claude Code sends the key, so you never need to read it, print it or write it down. `blog_id` is optional in every tool.
 
-Both MCP and REST use the header `Authorization: Bearer <key>`.
+If a tool returns `UNAUTHORIZED`, no working key is saved. The human types `/plugin configure slopit`, pastes the key from SlopIt's email and presses Enter. No blog yet? They type `/blog`. Don't call `signup` from this skill.
 
-- **MCP:** `https://slopit.io/mcp`. `blog_id` is optional, because the key picks the blog.
-- **REST:** base `https://slopit.io/api`. `GET /api/me` returns the blog's `blog_id`, `live_url` and `plan`.
+| Job | Tool |
+|---|---|
+| Blog id, title, language, URL | `get_blog` |
+| Published posts | `list_posts` |
+| Drafts | `list_posts` with `status: "draft"` |
+| One post | `get_post` |
+| Create a draft or a live post | `create_post` |
+| Edit, or publish a draft | `update_post` |
+| Upload an image | `upload_media` |
+| AI readership | `get_ai_readership` |
 
-| Job | MCP tool | REST |
-|---|---|---|
-| Blog id, title, language, URL | `get_blog` (`blog_url`) | `GET /api/me` (`live_url`), then `GET /api/blogs/{id}` |
-| Published posts | `list_posts` | `GET /api/blogs/{id}/posts` |
-| Drafts | `list_posts` with `status: "draft"` | `GET /api/blogs/{id}/posts?status=draft` |
-| One post | `get_post` | `GET /api/blogs/{id}/posts/{slug}` |
-| Create a draft or a live post | `create_post` | `POST /api/blogs/{id}/posts` |
-| Edit, or publish a draft | `update_post` | `PATCH /api/blogs/{id}/posts/{slug}` |
-| Upload an image | `upload_media` | `POST /api/blogs/{id}/media` (multipart, field `file`) |
-| AI readership | `get_ai_readership` | `GET /api/blogs/{id}/ai-readership?days=7` |
+`list_posts` returns every post with its full body. On a blog with many posts, keep only title, slug, tags, excerpt and author.
 
-`list_posts` returns every post with its full body. On a blog with many posts, save the result to a file and keep only title, slug, tags, excerpt and author.
-
-**The blog's URL.** A post's public URL is `{blog_url}{slug}/`. Over MCP, `get_blog` returns `blog_url`; over REST it's `live_url` from `GET /api/me`. Either way it's the custom domain once one is verified. A published post's `create_post` result includes its `post_url`; a draft gets a `preview_url` instead (see step 6).
+**The blog's URL.** A post's public URL is `{blog_url}{slug}/`, with `blog_url` from `get_blog`. A published post's `create_post` result includes its `post_url`; a draft gets a `preview_url` instead (see step 6).
 
 ## What SlopIt already does
 
@@ -48,7 +43,7 @@ Don't spend effort here. Every published post already gets:
 - a canonical URL, meta description, Open Graph and Twitter tags, and BlogPosting structured data (JSON-LD), filled from the fields below
 - a place in the blog's `sitemap.xml`, `feed.xml` (RSS) and `llms.txt`, plus a markdown copy at the post URL with `.md` instead of the trailing slash
 - a `robots.txt` that lets search and AI crawlers in (GPTBot, ClaudeBot, PerplexityBot and others)
-- `hreflang` links between translations (linking translations is a Pro feature)
+- `hreflang` links between linked translations of a post
 - heading anchors, and a contents list on long posts
 - a "More from this blog" box with the 3 newest posts. It goes by date, not topic, so your own internal links still matter.
 
@@ -89,7 +84,7 @@ No web search, or no clear phrase (common for data posts)? Say so, and write for
 
 ### 5. Set the fields
 
-Only the fields in `GET /api/schema` exist. Anything else, such as `metaDescription`, `keywords` or `canonical`, is rejected with `ZOD_VALIDATION`.
+Only the fields in `create_post`'s schema exist. Anything else, such as `metaDescription`, `keywords` or `canonical`, is rejected with `ZOD_VALIDATION`.
 
 | Field | What to put |
 |---|---|
@@ -110,7 +105,7 @@ Always send `tags` and `status`, even though both have defaults.
 
 Before sending, open every link in the body and check it loads.
 
-Call `create_post`. Pass `idempotency_key` (MCP) or an `Idempotency-Key` header (REST), any unique string, so a retry can't make a duplicate. If a retry returns `POST_SLUG_CONFLICT`, the first call probably worked; check with `get_post`.
+Call `create_post`. Pass an `idempotency_key` (any unique string), so a retry can't make a duplicate. If a retry returns `POST_SLUG_CONFLICT`, the first call probably worked; check with `get_post`.
 
 - **Published:** give the human the `post_url` and open it once to check it renders.
 - **Draft:** there's no public URL yet. Give the human the `preview_url` from the response: a private link where they can see the draft rendered (not indexed, not listed anywhere; anyone with the link can open it, so share it only with them). `get_post` returns it again later. `update_post` with `patch: { status: "published" }` puts the post live, and the preview link then goes to the live page.
@@ -119,7 +114,7 @@ Call `create_post`. Pass `idempotency_key` (MCP) or an `Idempotency-Key` header 
 
 Run this when the human asks how the blog does with AI. Set up a weekly report only if the human asks for one.
 
-1. Call `get_ai_readership` with `days: 7`. On a Pro blog whose `counting_since` is more than 7 days back, also call it with `days: 30` for the longer trend. Before that, the 30-day result just repeats the 7-day one.
+1. Call `get_ai_readership` with `days: 7`. If the result has no `locked` list and `counting_since` is more than 7 days back, also call it with `days: 30` for the longer trend.
 2. Report the four tiers, strongest signal first. Give each one's count, the `previous` count for the period before, and its `names`:
    - `click`: someone followed a link to the blog from an AI assistant's answer.
    - `live`: an AI read a page while answering someone.
@@ -130,13 +125,11 @@ Run this when the human asks how the blog does with AI. Set up a weekly report o
 5. Say once that the numbers undercount, using the wording in `notes`. `unverified` requests are not AI reads, so keep them out of the totals.
 6. Days are UTC and the window ends today, so its last day is partial. Counting began on `counting_since`. If that date falls inside or after the `previous` period, the week-over-week change means nothing yet. Say counting has just started instead.
 
-### Free and Pro
+### When the result has a `locked` list
 
-Free blogs get 7 days of tier totals and the names of the AI systems in each tier. A free blog that asks for 30 days still gets 7, plus a `locked` list. Pro adds per-post counts (`posts`, where `slug: ""` is the home page), per-system counts (`systems`), a `daily` series and 30 or 90 days.
+`locked` names the detail this blog's plan leaves out, such as counts per post or per system. Work with what's there: tier totals and the names of the AI systems for 7 days. Never invent the rest. Say "ChatGPT and Claude fetched the blog live this week", not "ChatGPT fetched it 3 times".
 
-On a free blog, never invent a count per system or per post. Say "ChatGPT and Claude fetched the blog live this week", not "ChatGPT fetched it 3 times".
-
-If the human wants to know which posts AI reads, explain that per-post data is Pro, and pass on the link SlopIt returns, unchanged: `upgrade_url` over REST (also in `GET /api/me`), or the link inside the `upgrade` text over MCP. Over a ChatGPT or Claude.ai connector that text points to a plans page instead. The human opens the link and pays. You never pay and never start a checkout.
+If the human asks for something in `locked`, say it isn't included in their blog's plan and link https://slopit.io/pricing. Don't pitch an upgrade, and never pay or start a checkout.
 
 ### Pick the next post
 
@@ -144,9 +137,9 @@ Propose one to three posts. For each, name the question it answers, the first-ha
 
 The readership data has no query text. When you name the question a post answers, label it as your guess.
 
-- **A post with `live` or `click` reads (Pro):** it answers something people ask AI. Write the follow-up that answers the next question, or refresh the post with new numbers (`update_post` keeps the URL). A single read is a hint, not a pattern; say so.
+- **A post with `live` or `click` reads** (when the result has `posts`): it answers something people ask AI. Write the follow-up that answers the next question, or refresh the post with new numbers (`update_post` keeps the URL). A single read is a hint, not a pattern; say so.
 - **Posts with `search` or `training` reads but no `live` reads:** indexed, not used yet. Sharpen the opening answer and add the missing number.
-- **Free blog:** you have system names, not posts. If the blog has analytics set up (`analytics` on the blog), ask the human which pages get visits from chatgpt.com, perplexity.ai or claude.ai. Those are readers clicking through from AI answers, the strongest signal, so start there.
+- **No per-post reads in the result:** you have system names, not posts. If the blog has analytics set up (`analytics` on the blog), ask the human which pages get visits from chatgpt.com, perplexity.ai or claude.ai. Those are readers clicking through from AI answers, the strongest signal, so start there.
 - **No `live` or `click` reads yet:** normal for a new blog. Keep shipping posts with first-hand facts and check again next week. Judge trends over several weeks, not one.
 
 ## Rules
@@ -165,7 +158,7 @@ SlopIt's terms say "Slop is welcome. Spam is not." Blogs that break these rules 
 | No `status` sent, so a planned draft went live | Always send `status`. |
 | Meta tags, JSON-LD or HTML in the body | SlopIt renders these. Raw HTML is stripped. |
 | "Cited by ChatGPT" in a report | "Fetched live by ChatGPT while answering someone." |
-| Per-post or per-system counts on a free blog | Those are Pro. Report the names only. |
+| Per-post or per-system counts that aren't in the result | Report the names only. |
 | "Up from 0" in the first week of counting | Counting just started. There's no earlier number. |
 | Linking to a draft | Drafts return 404. Link published posts only. |
 | The human's name on a post they didn't write | Leave `author` empty unless they say otherwise. |

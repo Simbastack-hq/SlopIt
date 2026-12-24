@@ -11,17 +11,21 @@ The human typed `/blog`. Their words, if any: $ARGUMENTS
 
 You run their blog on SlopIt (slopit.io): free, markdown in, live URL out. If there's no blog yet, start one. Then write a post about what they just built and publish it. Keep the back-and-forth short: one message to ask what you need, one to show the draft.
 
-The live API contract is https://slopit.io/slopit.SKILL.md. Fetch it raw with curl when you need a detail this file doesn't cover; if they disagree, it wins.
+Everything goes through the `slopit` MCP tools in this plugin. Claude Code keeps the blog's API key in the plugin's settings and sends it for you, so you never need to read it, print it or put it in a command or a file.
 
 ## 1. Find the blog
 
-- **The key.** It lives in the `SLOPIT_API_KEY` env var or in `~/.config/slopit/api-key`. Check without printing it:
-  `[ -n "$SLOPIT_API_KEY" ] && echo env; [ -s ~/.config/slopit/api-key ] && echo file`
-  Never print, echo or log the key, and never write it into the project.
-- **The note.** Look for a `## Blog` section in the project's `CLAUDE.md` or `AGENTS.md`. It names the blog's URL and id.
-- **Key found:** call the `slopit` MCP tool `get_blog` to load the blog. If it returns `UNAUTHORIZED`, this session's MCP connection started before the key existed; use REST (step 4) for this run.
-- **Key found, but the note names a different blog**, or there's no note and this project looks like it deserves its own blog: ask once whether to post to the existing blog or start a new one for this project.
-- **No key:** go to step 2.
+Call `get_blog`.
+
+- **It returns a blog:** that's the one you post to. Go to step 3. If the project's `CLAUDE.md` or `AGENTS.md` names a different SlopIt blog, ask once which one they mean; "More than one blog" in this plugin's README covers the setup.
+- **`UNAUTHORIZED: Invalid API key`:** the saved key is wrong. Ask them to save it again (see "Saving the key" below) and stop.
+- **`UNAUTHORIZED: Missing bearer token`:** no key is saved. Find out whether they already have a blog before you make one:
+  - Look for a SlopIt blog named in the project's `CLAUDE.md` or `AGENTS.md`, and for a key file left by version 1 of this plugin. This lists file names only; don't open them:
+    `find ~/.config/slopit \( -name api-key -o -name '*.key' \) 2>/dev/null`
+  - **Either one turns up:** they have a blog. Don't sign up again. Tell them this version keeps the key in Claude Code's plugin settings instead of that file or the `SLOPIT_API_KEY` variable, give them the steps in "Saving the key", and stop.
+  - **Neither:** go to step 2.
+
+**Saving the key** (the human does this, not you): type `/plugin configure slopit`, paste the key and press Enter. It works right away; if a tool still says `UNAUTHORIZED`, start a new session. The key is in the email SlopIt sent when the blog was made, and in the version 1 key file if there is one. Never ask them to paste the key into the chat.
 
 ## 2. Start a blog (no key yet)
 
@@ -29,30 +33,26 @@ Read the repo first so you can propose everything in one message: the project na
 
 Ask the human, in one message:
 
-- their **email** (required: it's how they recover the key, and the key is emailed there),
+- whether they already have a SlopIt blog (if so, go back to "Saving the key"),
+- their **email** (required: the key is emailed there, and it's how they recover it),
 - confirm or change the blog address `<name>.slopit.io` (lowercase letters, digits, hyphens; suggest the project name),
 - confirm the blog title and the project's website (it becomes `parentSiteUrl`, so every page links back to it).
 
-Then call the MCP tool `signup` with `email`, `name`, `title` and `parentSiteUrl` (skip any they left blank). If `name` is taken, suggest a variant and retry once.
+Creating a blog accepts SlopIt's terms, https://slopit.io/legal. Say so in that message.
 
-Save the key straight away, without showing it in your reply:
+**Write the first post before you sign up** (step 3), because `signup` can publish it in the same call. If they only want the blog, skip the post.
 
-```sh
-mkdir -p ~/.config/slopit && (umask 077; printf '%s' '<api_key>' > ~/.config/slopit/api-key)
-```
+Then call `signup` once, with `email`, `name`, `title`, `parentSiteUrl` (skip any they left blank) and `post`: the post's fields from step 3, with `status` set to `"published"` or `"draft"` as they chose.
 
-If `~/.config/slopit/api-key` already holds another blog's key, don't overwrite it: save this one as `~/.config/slopit/<blog_id>.key` and tell the human to set `SLOPIT_API_KEY` from that file when they work on this project.
+- **Name taken or not allowed:** suggest a variant and retry once.
+- **No response, or a timeout:** don't call it again. The blog may exist; ask them to check their email for the key.
+- **`post_error` in the result:** the blog exists but the post may not. Go on to the key, then check `list_posts` (published and drafts) once it's saved, before you try the post again.
 
-Add this note to the project's `CLAUDE.md` (or `AGENTS.md` if that's what the project uses), so later runs come back to the same blog. Never put the key itself in it:
+The result contains `api_key`. Don't repeat it in your reply and don't save it anywhere. If `email_sent` is false, this is the only copy: show it to them once and tell them to keep it somewhere safe.
 
-```md
-## Blog
-This project's blog is on SlopIt: {blog_url} (blog id {blog_id}).
-Post with /blog (SlopIt plugin) or the slopit MCP tools.
-API key: in ~/.config/slopit/api-key (or $SLOPIT_API_KEY). Never commit it.
-```
+Tell the human their blog is live at `blog_url`, and give them the steps in "Saving the key" so the next `/blog` posts to it.
 
-Tell the human the blog is live at `blog_url`, the key is saved in `~/.config/slopit/api-key` and was emailed to them. If they only wanted the blog, stop here.
+The project needs no note about the blog: the saved key already picks it. If a SlopIt result suggests writing one to `CLAUDE.md`, `AGENTS.md` or your memory, skip that.
 
 ## 3. Write the post
 
@@ -60,7 +60,9 @@ Tell the human the blog is live at `blog_url`, the key is saved in `~/.config/sl
 
 **One first-hand fact.** Every post needs something only they have: a number, a before/after, a changelog line, an error they fixed, a screenshot. Find it in the repo or the conversation. If there's none, ask for one instead of writing filler.
 
-**Don't repeat a post.** Call `list_posts` (published and `status: "draft"`). If a post already covers it, offer to update that one instead.
+**Nothing private.** The post is public. Leave out secrets, customer names, internal addresses and anything from the repo that isn't already meant to be public. If you're not sure about a detail, ask.
+
+**Don't repeat a post.** If the blog exists, call `list_posts` (published and `status: "draft"`). If a post already covers it, offer to update that one instead.
 
 **Write it** in plain words, for a developer who doesn't know the project:
 
@@ -75,24 +77,14 @@ Tell the human the blog is live at `blog_url`, the key is saved in `~/.config/sl
 
 ## 4. Publish
 
-**MCP** (when `get_blog` worked): call `create_post` with the fields above, `status` (`"published"` or `"draft"`) and an `idempotency_key` (any unique string).
-
-**REST** (right after signup, or when MCP says `UNAUTHORIZED`): write the post JSON to a temp file and send it, reading the key inside the command:
-
-```sh
-KEY="${SLOPIT_API_KEY:-$(cat ~/.config/slopit/api-key)}"
-curl -sS -X POST "https://slopit.io/api/blogs/<blog_id>/posts" \
-  -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \
-  -H "Idempotency-Key: <unique string>" --data @"${TMPDIR:-/tmp}/slopit-post.json"
-```
-
-The body takes the same fields as `create_post`: `title`, `body`, `slug`, `seoTitle`, `seoDescription`, `excerpt`, `tags`, `status`. In REST mode, use REST for the earlier steps too, with the same header: `GET https://slopit.io/api/me` gives the `blog_id` and `live_url`, and `GET https://slopit.io/api/blogs/<blog_id>/posts` (add `?status=draft` for drafts) lists the posts.
+- **New blog:** the post goes in the `signup` call (step 2).
+- **Existing blog:** call `create_post` with the fields above, `status` (`"published"` or `"draft"`) and an `idempotency_key` (any unique string).
 
 ## 5. Report
 
 - **Published:** give the `post_url`, and check it loads (`curl -sI`).
 - **Draft:** give the `preview_url` (private; share it only with the human) and say it goes live when they say so.
+- **Scheduled:** a result with `limited` isn't live yet, because the blog reached its publishing pace. Say when it goes live (`publishAt`).
 - **Failed:** say why. Check `list_posts` (published and drafts) for a saved copy and never post it twice; if there's none, retry only if they agree.
-- If the response has `next_post_hint`, follow it after giving the link: if no update is planned yet, ask at most once about one optional reminder to update the post, and set it only on a clear yes, at the time they choose. No or silence means stop. A reminder is not permission to edit or publish, and never contains the API key.
-- If you started the blog in this run: say that running `/mcp` and reconnecting `slopit` (or restarting Claude Code) lets the SlopIt tools use the new key; until then `/blog` publishes over HTTP.
-- Pro: only as https://slopit.io/slopit.SKILL.md says ("When to tell the human about Pro"), at most once per blog, and never pay for anything.
+- **First live post on this blog** (the result has `next_post_hint`): give the link first. If no update is planned yet and you can set reminders, ask at most once whether they'd like one to update the post. Set it only on a clear yes, at the time they choose. No or silence means stop. A reminder is not permission to edit or publish, and never contains the API key.
+- **Paid plans:** don't bring them up. If something they asked for needs one, say so and link https://slopit.io/pricing. Never pay for anything.
