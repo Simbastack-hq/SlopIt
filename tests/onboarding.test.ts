@@ -16,7 +16,7 @@ const blog: Blog = {
 }
 
 describe('generateOnboardingBlock', () => {
-  it('opens with an imperative and names the feature', () => {
+  it('opens an empty blog by asking for approval, not for a test post', () => {
     const text = generateOnboardingBlock({
       blog,
       apiKey: 'sk_slop_test',
@@ -26,7 +26,8 @@ describe('generateOnboardingBlock', () => {
     })
     const firstLine = text.split('\n')[0]
     expect(firstLine).toMatch(/SlopIt blog/i)
-    expect(firstLine).toMatch(/Publish.*first post.*verify/i)
+    expect(firstLine).toMatch(/only once the user has approved/i)
+    expect(text).not.toMatch(/right now|Hello from SlopIt/i)
   })
 
   it('includes blog URL, api key, and blog id on labeled lines', () => {

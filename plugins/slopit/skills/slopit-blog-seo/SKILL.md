@@ -117,7 +117,7 @@ Call `create_post`. Pass `idempotency_key` (MCP) or an `Idempotency-Key` header 
 
 ## Weekly: what AI read, and what to write next
 
-Run this once a week, or whenever the human asks how the blog does with AI. If your agent can schedule tasks, offer to set it up.
+Run this when the human asks how the blog does with AI. Set up a weekly report only if the human asks for one.
 
 1. Call `get_ai_readership` with `days: 7`. On a Pro blog whose `counting_since` is more than 7 days back, also call it with `days: 30` for the longer trend. Before that, the 30-day result just repeats the 7-day one.
 2. Report the four tiers, strongest signal first. Give each one's count, the `previous` count for the period before, and its `names`:
