@@ -9,13 +9,13 @@ import { createApiRouter } from '../src/api/index.js'
 import { createRenderer } from '../src/rendering/generator.js'
 import { createApiKey, createBlog } from '../src/blogs.js'
 import { createMcpServer } from '../src/mcp/server.js'
-import { PostWriteOutput } from '../src/mcp/output-schemas.js'
+import { PostWriteOutput, SignupOutput } from '../src/mcp/output-schemas.js'
 import { generateSkillFile } from '../src/skill.js'
 import { attachAuth, callTool } from './mcp/helpers.js'
 
 type Res = Record<string, unknown> & { next_post_hint?: string }
 
-describe('next_post_hint (post-again nudge)', () => {
+describe('next_post_hint (first live post)', () => {
   let dir: string
   let store: Store
   let apiKey: string
@@ -53,29 +53,28 @@ describe('next_post_hint (post-again nudge)', () => {
   const create = (body: Record<string, unknown>) => send('POST', `/blogs/${blogId}/posts`, body)
 
   describe('REST', () => {
-    it('fires on the first and second post with the count and topic, then stops', async () => {
-      const first = await create({ title: 'Why we built it', body: 'b', slug: 'p1' })
-      expect(first.next_post_hint).toBe(
-        'This blog has 1 post; blogs with 3 or more get found more often. Offer to draft the next one for your human, e.g. a follow-up on "Why we built it".',
-      )
-      const second = await create({ title: 'Pricing', body: 'b', slug: 'p2' })
-      expect(second.next_post_hint).toContain('This blog has 2 posts;')
-      expect(second.next_post_hint).toContain('a follow-up on "Pricing".')
-      const third = await create({ title: 'Three', body: 'b', slug: 'p3' })
-      expect('next_post_hint' in third).toBe(false)
+    it('fires on the first live post only', async () => {
+      const first = await create({ title: 'One', body: 'b', slug: 'p1' })
+      expect(first.next_post_hint).toBeTypeOf('string')
+      const second = await create({ title: 'Two', body: 'b', slug: 'p2' })
+      expect('next_post_hint' in second).toBe(false)
     })
 
-    it('is one line with no pricing', async () => {
-      const r = await create({ title: 'T', body: 'b' })
-      expect(r.next_post_hint).not.toContain('\n')
-      expect(r.next_post_hint).not.toMatch(/\$|pro\b|upgrade|price/i)
+    it('requires consent and carries nothing from the post, key or host', async () => {
+      const { next_post_hint: hint } = await create({ title: 'Zebra\n\nquartz', body: 'b' })
+      expect(hint).toMatch(/ask once/i)
+      expect(hint).toMatch(/only on a clear yes/i)
+      expect(hint).toMatch(/silence means stop/i)
+      expect(hint).toMatch(/not permission to edit or publish/i)
+      expect(hint).not.toMatch(/zebra|quartz|slopit|https?:|\n/i)
+      expect(hint).not.toContain(apiKey)
     })
 
     it('a draft gets none; publishing it later does', async () => {
       const draft = await create({ title: 'D', body: 'b', slug: 'd1', status: 'draft' })
       expect('next_post_hint' in draft).toBe(false)
       const live = await send('PATCH', `/blogs/${blogId}/posts/d1`, { status: 'published' })
-      expect(live.next_post_hint).toContain('This blog has 1 post;')
+      expect(live.next_post_hint).toBeTypeOf('string')
     })
 
     it('editing a live post gets none', async () => {
@@ -84,7 +83,7 @@ describe('next_post_hint (post-again nudge)', () => {
       expect('next_post_hint' in edited).toBe(false)
     })
 
-    it('a translation gets none and does not count as a new post', async () => {
+    it('a translation of the live post gets none', async () => {
       await create({ title: 'Hello', body: 'b', slug: 'hello', language: 'en' })
       const de = await create({
         title: 'Hallo',
@@ -94,58 +93,65 @@ describe('next_post_hint (post-again nudge)', () => {
         translationOf: 'hello',
       })
       expect('next_post_hint' in de).toBe(false)
-      const next = await create({ title: 'Second', body: 'b', slug: 'second' })
-      expect(next.next_post_hint).toContain('This blog has 2 posts;')
     })
 
-    it('keeps a multi-line title on one line', async () => {
-      const r = await create({ title: 'Line one\n\nline   two', body: 'b' })
-      expect(r.next_post_hint).toContain('a follow-up on "Line one line two".')
-    })
-
-    it('shortens a long title', async () => {
-      const r = await create({ title: 'x'.repeat(150), body: 'b' })
-      const topic = /follow-up on "(.*)"\.$/.exec(r.next_post_hint!)![1]
-      expect(topic.length).toBe(80)
-      expect(topic.endsWith('…')).toBe(true)
+    it('signup carries it with a live first post, not with a draft', async () => {
+      const post = { title: 'Hi', body: 'b' }
+      const live = await send('POST', '/signup', { post })
+      expect(live.next_post_hint).toBeTypeOf('string')
+      const draft = await send('POST', '/signup', { post: { ...post, status: 'draft' } })
+      expect(draft.post).toBeDefined()
+      expect('next_post_hint' in draft).toBe(false)
     })
   })
 
   describe('MCP', () => {
-    it('create_post carries it in structured content and passes the output schema', async () => {
+    it('signup, create_post and update_post carry it, and the output schemas declare it', async () => {
       const server = createMcpServer(config())
       const [clientT, serverT] = InMemoryTransport.createLinkedPair()
       await server.connect(serverT)
       const client = new Client({ name: 'test', version: '0' }, {})
       attachAuth(clientT, apiKey)
       await client.connect(clientT)
+      const call = async (name: string, args: Record<string, unknown>): Promise<Res> => {
+        const res = await callTool(client, name, args)
+        expect(res.isError).toBeFalsy()
+        return res.structuredContent as Res
+      }
       try {
-        const created = await callTool(client, 'create_post', {
+        const signup = await call('signup', { post: { title: 'Hi', body: 'b' } })
+        expect(signup.next_post_hint).toBeTypeOf('string')
+
+        const draft = await call('create_post', {
           title: 'Hi',
           body: 'b',
           slug: 'm1',
+          status: 'draft',
         })
-        expect(created.isError).toBeFalsy()
-        const c = created.structuredContent as Res
-        expect(c.next_post_hint).toContain('a follow-up on "Hi".')
-        expect(PostWriteOutput.safeParse(c).success).toBe(true)
+        expect('next_post_hint' in draft).toBe(false)
+        const live = await call('update_post', { slug: 'm1', patch: { status: 'published' } })
+        expect(live.next_post_hint).toBeTypeOf('string')
+        const edited = await call('update_post', { slug: 'm1', patch: { title: 'Hi2' } })
+        expect('next_post_hint' in edited).toBe(false)
 
-        const edited = await callTool(client, 'update_post', {
-          slug: 'm1',
-          patch: { title: 'Hi2' },
-        })
-        expect('next_post_hint' in (edited.structuredContent as Res)).toBe(false)
+        await call('delete_post', { slug: 'm1' })
+        const created = await call('create_post', { title: 'Hi', body: 'b' })
+        expect(created.next_post_hint).toBeTypeOf('string')
       } finally {
         await client.close()
         await server.close()
       }
+      // The schemas are loose, so only a wrong type proves the field is declared.
+      expect(SignupOutput.safeParse({ next_post_hint: 1 }).success).toBe(false)
+      expect(PostWriteOutput.safeParse({ next_post_hint: 1 }).success).toBe(false)
     })
   })
 
-  it('SKILL tells agents to suggest the next post after publishing', () => {
+  it('SKILL documents the hint with the same consent rules', () => {
     const text = generateSkillFile({ baseUrl: 'https://svc.example/api' })
-    expect(text).toContain('## After publishing: suggest the next post')
-    expect(text).toContain('offer once to draft the next post')
-    expect(text).toContain('`next_post_hint`')
+    const section = text.split('## After the first post')[1].split('\n## ')[0]
+    expect(section).toContain('`next_post_hint`')
+    expect(section).toMatch(/only on a clear yes/i)
+    expect(section).toMatch(/not permission to edit or publish/i)
   })
 })

@@ -92,6 +92,7 @@ The body takes the same fields as `create_post`: `title`, `body`, `slug`, `seoTi
 
 - **Published:** give the `post_url`, and check it loads (`curl -sI`).
 - **Draft:** give the `preview_url` (private; share it only with the human) and say it goes live when they say so.
-- If the response has `next_post_hint`, offer once to draft the next post, and drop it if they say no.
+- **Failed:** say why. Check `list_posts` (published and drafts) for a saved copy and never post it twice; if there's none, retry only if they agree.
+- If the response has `next_post_hint`, follow it after giving the link: if no update is planned yet, ask at most once about one optional reminder to update the post, and set it only on a clear yes, at the time they choose. No or silence means stop. A reminder is not permission to edit or publish, and never contains the API key.
 - If you started the blog in this run: say that running `/mcp` and reconnecting `slopit` (or restarting Claude Code) lets the SlopIt tools use the new key; until then `/blog` publishes over HTTP.
 - Pro: only as https://slopit.io/slopit.SKILL.md says ("When to tell the human about Pro"), at most once per blog, and never pay for anything.
