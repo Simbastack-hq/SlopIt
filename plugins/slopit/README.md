@@ -20,7 +20,7 @@ Claude Code asks for a SlopIt API key. If you don't have a blog yet, leave it em
 
 ## What's in it
 
-- **`/blog`**: with no blog yet, it asks for your email, proposes `<project>.slopit.io` and signs you up. With a blog, it looks at what you just built (the conversation, `git log`, the CHANGELOG) and drafts a post with one real fact from your project. It shows you the draft before anything goes out, unless you already told it to publish. You get the live link back.
+- **`/blog`**: with no key saved, it asks whether you've used SlopIt before. If you're new, it asks for your email, proposes `<project>.slopit.io` and signs you up. With a blog, it looks at what you just built (the conversation, `git log`, the CHANGELOG) and drafts a post with one real fact from your project. It shows you the draft before anything goes out, unless you already told it to publish. You get the live link back.
 - **The SlopIt MCP server** (`https://slopit.io/mcp`): create, edit and delete posts, upload images, see which AI systems read the blog.
 - **The `slopit-blog-seo` skill**: posts that search engines and AI assistants can find, and the next post picked from which AI systems read the blog.
 
@@ -62,7 +62,6 @@ The skills also ask Claude to do a few things with its own tools:
 - read your project and conversation to write a draft. Only what ends up in the post goes to SlopIt.
 - open the links in a post, and the published page, to check they load
 - search the web for a post's topic, when you want a post that ranks
-- look for key files left by version 1 in `~/.config/slopit`, by name only, when no key is saved
 - offer one reminder to update a blog's first post, or set up a weekly readership report if you ask for one. Nothing is scheduled without your yes.
 
 Published posts and uploaded images are public. A draft can be seen only by someone with its private preview link. What SlopIt stores and for how long: [privacy policy](https://slopit.io/legal#privacy).

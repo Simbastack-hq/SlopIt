@@ -22,10 +22,8 @@ Call `get_blog`.
   - **Anything else, or the project names a different blog:** ask before you write or publish anything, even if they already said to publish: "The saved key posts to {blog_url}. Post there, or does this project have its own blog?" For another blog, they save that blog's key first (see "Saving the key"); then call `get_blog` again and check it's the one they meant. For a new blog, go to step 2.
 - **`UNAUTHORIZED: Invalid API key`:** the saved key is wrong. Ask them to save it again (see "Saving the key" below) and stop.
 - **`UNAUTHORIZED: Missing bearer token`:** no key is saved. Find out whether they already have a blog before you make one:
-  - Look for a SlopIt blog named in the project's `CLAUDE.md` or `AGENTS.md`, and for a key file left by version 1 of this plugin. This lists file names only; don't open them:
-    `find ~/.config/slopit \( -name api-key -o -name '*.key' \) 2>/dev/null`
-  - **Either one turns up:** they have a blog. Don't sign up again. Tell them this version keeps the key in Claude Code's plugin settings instead of that file or the `SLOPIT_API_KEY` variable, give them the steps in "Saving the key", and stop.
-  - **Neither:** go to step 2.
+  - **The project's `CLAUDE.md` or `AGENTS.md` names a SlopIt blog:** they have one. Don't sign up again. Tell them this version keeps the key in Claude Code's plugin settings, not in a file or the `SLOPIT_API_KEY` variable, give them the steps in "Saving the key", and stop.
+  - **It doesn't:** go to step 2, which asks them. Don't look for key files or variables on their computer.
 
 **Saving the key** (the human does this, not you): type `/plugin configure slopit`, paste the key and press Enter. It works right away; if a tool still says `UNAUTHORIZED`, start a new session. If the project has its own local `slopit` MCP server (`/mcp` shows it), that one is used instead of the plugin's, so the key to fix is there. The key is in the email SlopIt sent when that blog was made. Version 1 of this plugin kept it in the `SLOPIT_API_KEY` variable (used first when set), `~/.config/slopit/api-key`, or `~/.config/slopit/<blog_id>.key` for a second blog. Never ask them to paste the key into the chat.
 
@@ -35,7 +33,7 @@ Read the repo first so you can propose everything in one message: the project na
 
 Ask the human, in one message:
 
-- whether they already have a SlopIt blog (if so, go back to "Saving the key"),
+- **whether they've used SlopIt before**, with this plugin or without it. If they have, don't sign up: give them the steps in "Saving the key" and stop. Wait for the answer even if they gave you everything else and said to publish, unless they already told you they're new or want another blog,
 - their **email** (required: the key is emailed there, and it's how they recover it),
 - confirm or change the blog address `<name>.slopit.io` (lowercase letters, digits, hyphens; suggest the project name),
 - confirm the blog title and the project's website (it becomes `parentSiteUrl`, so every page links back to it).
