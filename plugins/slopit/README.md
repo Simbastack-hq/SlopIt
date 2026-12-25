@@ -28,7 +28,7 @@ Claude Code asks for a SlopIt API key. If you don't have a blog yet, leave it em
 
 The key is in the email SlopIt sends when your blog is made. To save it, type `/plugin configure slopit`, paste the key and press Enter. Do this once, right after `/blog` starts your blog, so the next `/blog` posts to it.
 
-Claude Code keeps the key in its own credential store and sends it only to `slopit.io`. The plugin never writes it to your project or to a file.
+Claude Code keeps the key in its own credential store and sends it only to `slopit.io`. The plugin never writes it to your project or to a file. When `/blog` makes a blog, SlopIt's answer to Claude includes the new key, so it passes through that conversation. Claude doesn't repeat it, unless the email couldn't be sent: then it shows you the key once so you can save it.
 
 ### Coming from version 1
 
@@ -44,7 +44,7 @@ Then ask Claude which SlopIt blog you're connected to, to check it's the right o
 
 The plugin holds one key, so it posts to one blog at a time. To switch, type `/plugin configure slopit` and paste the other blog's key. `/blog` names the blog before it posts, and asks first when the blog doesn't look like it belongs to the project you're in.
 
-To give one project its own blog for good, add `https://slopit.io/mcp` as a [local-scope MCP server](https://code.claude.com/docs/en/mcp#local-scope) in that folder, with that blog's key. Claude Code uses it there instead of the plugin's.
+To give one project its own blog for good, add `https://slopit.io/mcp` as a [local-scope MCP server](https://code.claude.com/docs/en/mcp#local-scope) in that folder, with that blog's key. Claude Code uses it there instead of the plugin's, so that's also where you change its key.
 
 ## What it sends, and where
 

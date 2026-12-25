@@ -27,7 +27,7 @@ Call `get_blog`.
   - **Either one turns up:** they have a blog. Don't sign up again. Tell them this version keeps the key in Claude Code's plugin settings instead of that file or the `SLOPIT_API_KEY` variable, give them the steps in "Saving the key", and stop.
   - **Neither:** go to step 2.
 
-**Saving the key** (the human does this, not you): type `/plugin configure slopit`, paste the key and press Enter. It works right away; if a tool still says `UNAUTHORIZED`, start a new session. The key is in the email SlopIt sent when that blog was made. Version 1 of this plugin kept it in the `SLOPIT_API_KEY` variable (used first when set), `~/.config/slopit/api-key`, or `~/.config/slopit/<blog_id>.key` for a second blog. Never ask them to paste the key into the chat.
+**Saving the key** (the human does this, not you): type `/plugin configure slopit`, paste the key and press Enter. It works right away; if a tool still says `UNAUTHORIZED`, start a new session. If the project has its own local `slopit` MCP server (`/mcp` shows it), that one is used instead of the plugin's, so the key to fix is there. The key is in the email SlopIt sent when that blog was made. Version 1 of this plugin kept it in the `SLOPIT_API_KEY` variable (used first when set), `~/.config/slopit/api-key`, or `~/.config/slopit/<blog_id>.key` for a second blog. Never ask them to paste the key into the chat.
 
 ## 2. Start a blog (no key yet)
 

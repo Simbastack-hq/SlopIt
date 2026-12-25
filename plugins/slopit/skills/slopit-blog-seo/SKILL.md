@@ -1,6 +1,6 @@
 ---
 name: slopit-blog-seo
-description: Use when writing, publishing or planning posts for a blog hosted on SlopIt (slopit.io), when the user wants posts that search engines and AI assistants can find (search intent, SEO title, meta description, alt text, internal links), or when they ask which AI systems such as ChatGPT, Claude or Perplexity read their blog and what to write next.
+description: Use only for a blog hosted on SlopIt (slopit.io). For writing, publishing or planning posts on the user's SlopIt blog, making those posts easy for search engines and AI assistants to find (search intent, SEO title, meta description, alt text, internal links), or answering which AI systems such as ChatGPT, Claude or Perplexity read their SlopIt blog and what to write next. Not for blogs hosted elsewhere.
 license: MIT
 compatibility: Uses the SlopIt MCP server in this plugin, with the blog's API key saved in the plugin's settings.
 metadata:
@@ -17,9 +17,11 @@ The one rule: **every post carries something only this human has.** A number fro
 
 ## Setup
 
+This skill is only for a blog on SlopIt: the human said so, or the project names one. If you don't know where their blog is, ask before you call a SlopIt tool.
+
 The `slopit` MCP tools in this plugin work on one blog: the one whose API key is saved in the plugin's settings. Claude Code sends the key, so you never need to read it, print it or write it down. `blog_id` is optional in every tool.
 
-If a tool returns `UNAUTHORIZED`, no working key is saved. The human types `/plugin configure slopit`, pastes the key from SlopIt's email and presses Enter. No blog yet? They type `/blog`. Don't call `signup` from this skill.
+If a tool returns `UNAUTHORIZED`, no working key is saved. The human types `/plugin configure slopit`, pastes the key from SlopIt's email and presses Enter. (If this project has its own local `slopit` MCP server, that one is used instead, so the key to fix is there.) No blog yet? They type `/blog`. Don't call `signup` from this skill.
 
 | Job | Tool |
 |---|---|
@@ -80,7 +82,7 @@ No research wanted, no web search, or no clear phrase (common for data posts)? W
 - **The fact:** put the first-hand fact in the body with units and dates, e.g. "cold starts dropped from 1.9 s to 310 ms after the 2.4 release in September 2026".
 - **Sources:** link the primary source for every factual claim that isn't the human's own data.
 - **Internal links:** 2 to 4 links to the blog's own published posts, as full URLs, with anchor text that names the topic ("how we cut cold starts"), never "click here" or "this post". Drafts return 404, so link published posts only. If the blog has fewer posts, link what exists. Links to the human's own product are fine. If the post compares their product with others, say it's theirs.
-- **Images:** alt text on every image that says what it shows, with the number if it's a chart: `![Bar chart: p95 latency fell from 1.9 s to 310 ms after v2.4](url)`. Upload with `upload_media` only an image the human gave you or asked for: it's public at its address right away, even when the post is a draft. Or use an HTTPS URL you've checked loads. No image to hand? Skip it. A markdown table works for numbers.
+- **Images:** alt text on every image that says what it shows, with the number if it's a chart: `![Bar chart: p95 latency fell from 1.9 s to 310 ms after v2.4](url)`. Upload with `upload_media` only when the human asked for that image in the post. An image they gave you to look at isn't that: ask first, and say that an uploaded image is public at its address right away, even when the post is a draft. Or use an HTTPS URL you've checked loads. No image to hand? Skip it. A markdown table works for numbers.
 
 ### 5. Set the fields
 
