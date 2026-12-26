@@ -1,11 +1,12 @@
 import { describe, it, expect } from 'vitest'
 import { Hono } from 'hono'
-import { mkdtempSync } from 'node:fs'
+import { mkdtempSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { createStore } from '../../src/db/store.js'
 import { createRenderer } from '../../src/rendering/generator.js'
 import { createApiRouter } from '../../src/api/index.js'
+import { noisePhoto } from '../noise-image.js'
 
 const PNG_BYTES = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
 
@@ -52,6 +53,29 @@ describe('REST media upload', () => {
     const body = (await res.json()) as { media: { id: string; url: string }; _links: unknown }
     expect(body.media.id).toMatch(/^[A-Za-z0-9]+$/)
     expect(body.media.url).toMatch(/^https:\/\/test\.example\/_media\/.+\.png$/)
+  })
+
+  it('a post created right after a large upload offers its smaller copies', async () => {
+    const { app, blogId, apiKey, renderer } = await freshApi()
+    const headers = { Authorization: `Bearer ${apiKey}` }
+    const fd = new FormData()
+    const photo = await noisePhoto(800, 600)
+    fd.append('file', new Blob([photo], { type: 'image/jpeg' }), 'photo.jpg')
+    const upload = await app.request(`/blogs/${blogId}/media`, {
+      method: 'POST',
+      headers,
+      body: fd,
+    })
+    const { media } = (await upload.json()) as { media: { id: string; url: string } }
+    expect(media.url).toBe(`https://test.example/_media/${media.id}.jpg`)
+
+    await app.request(`/blogs/${blogId}/posts`, {
+      method: 'POST',
+      headers: { ...headers, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title: 'Trip', body: 'Hi', slug: 'trip', coverImage: media.url }),
+    })
+    const page = join(renderer.mediaDir(blogId), '..', 'trip', 'index.html')
+    expect(readFileSync(page, 'utf8')).toContain(`/_media/${media.id}-480.webp 480w`)
   })
 
   it('rejects an upload with no file field as BAD_REQUEST', async () => {

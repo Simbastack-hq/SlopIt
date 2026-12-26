@@ -5,6 +5,7 @@ import { SlopItError } from '../errors.js'
 import {
   lookupIdempotencyRecord,
   recordIdempotencyResponse,
+  withIdempotencyLock,
   type IdempotencyScope,
 } from '../idempotency-store.js'
 import { respondError } from './errors.js'
@@ -61,32 +62,34 @@ export function idempotencyMiddleware(
     const requestHash = hasher.digest('hex')
 
     const scope: IdempotencyScope = { key, apiKeyHash, method, path, requestHash }
-    const result = lookupIdempotencyRecord(config.store, scope)
+    return withIdempotencyLock(config.store, scope, async (): Promise<Response | void> => {
+      const result = lookupIdempotencyRecord(config.store, scope)
 
-    if (result.status === 'hit-mismatch') {
-      return respondError(
-        c,
-        new SlopItError(
-          'IDEMPOTENCY_KEY_CONFLICT',
-          `Idempotency-Key "${key}" already used with a different payload for ${method} ${path}`,
-          { key, method, path },
-        ),
-      )
-    }
-    if (result.status === 'hit-match') {
-      return new Response(result.body, {
-        status: result.responseStatus,
-        headers: { 'Content-Type': 'application/json' },
-      })
-    }
+      if (result.status === 'hit-mismatch') {
+        return respondError(
+          c,
+          new SlopItError(
+            'IDEMPOTENCY_KEY_CONFLICT',
+            `Idempotency-Key "${key}" already used with a different payload for ${method} ${path}`,
+            { key, method, path },
+          ),
+        )
+      }
+      if (result.status === 'hit-match') {
+        return new Response(result.body, {
+          status: result.responseStatus,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      }
 
-    await next()
-    const status = c.res.status
-    if (status < 200 || status >= 300) return
-    // A handler that wrote nothing (a fact dry run) asks not to be stored.
-    if (c.var.skipIdempotencyRecord === true) return
+      await next()
+      const status = c.res.status
+      if (status < 200 || status >= 300) return
+      // A handler that wrote nothing (a fact dry run) asks not to be stored.
+      if (c.var.skipIdempotencyRecord === true) return
 
-    const body = await c.res.clone().text()
-    recordIdempotencyResponse(config.store, scope, body, status)
+      const body = await c.res.clone().text()
+      recordIdempotencyResponse(config.store, scope, body, status)
+    })
   }
 }

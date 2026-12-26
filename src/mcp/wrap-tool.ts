@@ -11,6 +11,7 @@ import { mapErrorToEnvelope } from '../envelope.js'
 import {
   lookupIdempotencyRecord,
   recordIdempotencyResponse,
+  withIdempotencyLock,
   type IdempotencyScope,
 } from '../idempotency-store.js'
 import type { Blog } from '../schema/index.js'
@@ -137,7 +138,7 @@ export function wrapTool<A extends Record<string, unknown> = Record<string, unkn
         }
       }
 
-      // Step 3: Idempotency lookup
+      // Step 3: Idempotency scope
       const idemKey = typeof args.idempotency_key === 'string' ? args.idempotency_key : undefined
       let idemScope: IdempotencyScope | undefined
       if (opts.idempotent === true && idemKey !== undefined && !!ctx.apiKeyHash) {
@@ -148,31 +149,38 @@ export function wrapTool<A extends Record<string, unknown> = Record<string, unkn
           path: name,
           requestHash: canonicalRequestHash(name, args),
         }
-        const result = lookupIdempotencyRecord(config.store, idemScope)
-        if (result.status === 'hit-match') {
-          return successResult(JSON.parse(result.body))
-        }
-        if (result.status === 'hit-mismatch') {
-          throw new SlopItError(
-            'IDEMPOTENCY_KEY_CONFLICT',
-            `Idempotency-Key "${idemKey}" already used with a different payload for MCP tool ${name}`,
-            { key: idemKey, method: 'MCP', path: name },
-          )
-        }
       }
 
-      // Step 4: Run business
-      const result = await business(args, ctx)
+      const call = async (): Promise<CallToolResult> => {
+        // Step 4: Idempotency lookup
+        if (idemScope !== undefined) {
+          const result = lookupIdempotencyRecord(config.store, idemScope)
+          if (result.status === 'hit-match') {
+            return successResult(JSON.parse(result.body))
+          }
+          if (result.status === 'hit-mismatch') {
+            throw new SlopItError(
+              'IDEMPOTENCY_KEY_CONFLICT',
+              `Idempotency-Key "${idemKey}" already used with a different payload for MCP tool ${name}`,
+              { key: idemKey, method: 'MCP', path: name },
+            )
+          }
+        }
 
-      // Step 5: Record on success
-      if (idemScope !== undefined && (opts.recordIf?.(args) ?? true)) {
-        recordIdempotencyResponse(config.store, idemScope, JSON.stringify(result), 200)
+        // Step 5: Run business
+        const result = await business(args, ctx)
+
+        // Step 6: Record on success
+        if (idemScope !== undefined && (opts.recordIf?.(args) ?? true)) {
+          recordIdempotencyResponse(config.store, idemScope, JSON.stringify(result), 200)
+        }
+
+        // Step 7: Success envelope
+        return successResult(result)
       }
-
-      // Step 6: Success envelope
-      return successResult(result)
+      return await (idemScope ? withIdempotencyLock(config.store, idemScope, call) : call())
     } catch (err) {
-      // Step 7: Error envelope
+      // Step 8: Error envelope
       return errorResult(err)
     }
   }

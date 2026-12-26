@@ -69,3 +69,34 @@ export function recordIdempotencyResponse(
       body,
     )
 }
+
+const inFlight = new WeakMap<Store, Map<string, Promise<unknown>>>()
+
+/**
+ * Run `call` (lookup, handler, record) one at a time per idempotency key.
+ * A handler that awaits would otherwise let a second request with the same
+ * key look up before the first has recorded, and run twice. The key leaves
+ * out requestHash, so a different payload waits too and then conflicts.
+ * If the call ahead failed, the next one in line runs. In-process only.
+ */
+export async function withIdempotencyLock<T>(
+  store: Store,
+  scope: IdempotencyScope,
+  call: () => Promise<T>,
+): Promise<T> {
+  const id = JSON.stringify([scope.key, scope.apiKeyHash, scope.method, scope.path])
+  const calls = inFlight.get(store) ?? new Map<string, Promise<unknown>>()
+  inFlight.set(store, calls)
+
+  // A failure belongs to its own caller; here only the finish matters.
+  // Loop: another waiter may have gone first.
+  while (calls.has(id)) await calls.get(id)!.catch(() => undefined)
+
+  const current = call()
+  calls.set(id, current)
+  try {
+    return await current
+  } finally {
+    calls.delete(id)
+  }
+}

@@ -9,7 +9,7 @@ import {
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { escapeHtml, render, loadTheme } from '../src/rendering/templates.js'
 import {
   formatDate,
@@ -23,8 +23,10 @@ import {
 import { renderMarkdown } from '../src/rendering/markdown.js'
 import { createStore, type Store } from '../src/db/store.js'
 import { createBlog } from '../src/blogs.js'
+import { uploadMedia, uploadMediaWithVariants } from '../src/media.js'
 import { createPost } from '../src/posts.js'
-import type { Post } from '../src/schema/index.js'
+import type { Blog, Post } from '../src/schema/index.js'
+import { noisePhoto } from './noise-image.js'
 
 describe('escapeHtml', () => {
   it('escapes the five canonical HTML entities', () => {
@@ -218,51 +220,67 @@ describe('renderPostList', () => {
   })
 
   describe('thumbnail', () => {
-    const thumbSrc = (post: Post) =>
-      renderPostList([post], 'en-US', ROOT).match(/<img class="post-item-thumb" src="([^"]*)"/)?.[1]
+    // The blog's own uploads that have smaller copies.
+    const images = new Map(
+      ['a.jpg', 'b.jpg', 'trip/river.jpg'].map((file) => [
+        ROOT + file,
+        { width: 1000, height: 500, srcset: `${ROOT}copy-480.webp 480w` },
+      ]),
+    )
+    const list = (...posts: Post[]) => renderPostList(posts, 'en-US', ROOT, '', images)
+    const tags = (html: string, name: string): string[] =>
+      html.match(new RegExp(`<${name}\\b[^>]*>`, 'g')) ?? []
+    const attr = (tag: string | undefined, name: string) =>
+      tag?.match(new RegExp(`\\s${name}="([^"]*)"`))?.[1]
+    const thumbSrc = (post: Partial<Post>) => attr(tags(list(makePost(post)), 'img')[0], 'src')
 
-    it('is the cover image, after the text, decorative', () => {
-      const out = renderPostList(
-        [makePost({ coverImage: 'https://cdn.example/cover.jpg', body: '![x](/b.jpg)' })],
-        'en-US',
-        ROOT,
-      )
-      expect(out).toMatch(
-        /<\/div><img class="post-item-thumb" src="https:\/\/cdn\.example\/cover\.jpg" alt="" decoding="async"><\/article>/,
+    it('is the cover image, decorative, with its smaller copies', () => {
+      const html = list(makePost({ coverImage: `${ROOT}a.jpg`, body: '![x](/b.jpg)' }))
+      const imgs = tags(html, 'img')
+      expect(imgs.map((img) => [attr(img, 'src'), attr(img, 'alt')])).toEqual([
+        [`${ROOT}a.jpg`, ''],
+      ])
+      // The smaller copy only applies when it shares a <picture> with the image.
+      const picture = html.match(/<picture\b[\s\S]*?<\/picture>/)?.[0] ?? ''
+      expect(tags(picture, 'img')).toEqual(imgs)
+      expect(tags(picture, 'source').map((source) => attr(source, 'srcset'))).toContain(
+        `${ROOT}copy-480.webp 480w`,
       )
     })
 
     it('without a cover: the first body image, resolved against the post URL', () => {
-      expect(thumbSrc(makePost({ slug: 'trip', body: 'Hi\n\n![River](river.jpg)' }))).toBe(
+      expect(thumbSrc({ slug: 'trip', body: 'Hi\n\n![River](river.jpg)' })).toBe(
         'https://b.example/trip/river.jpg',
       )
-      expect(thumbSrc(makePost({ body: '![a](https://x.example/a.jpg) ![b](/b.jpg)' }))).toBe(
-        'https://x.example/a.jpg',
-      )
+      expect(thumbSrc({ body: '![a](/a.jpg) ![b](/b.jpg)' })).toBe('https://b.example/a.jpg')
     })
 
-    it('a video: the thumbnail that always exists (hqdefault), not maxresdefault', () => {
-      expect(thumbSrc(makePost({ body: 'https://youtu.be/3mlRiF-LeMc' }))).toBe(
-        'https://i.ytimg.com/vi/3mlRiF-LeMc/hqdefault.jpg',
-      )
-    })
-
-    it('none for a post with no image', () => {
-      const out = renderPostList([makePost({ body: 'Just words.' })], 'en-US', ROOT)
-      expect(out).not.toContain('<img')
+    it.each<[string, Partial<Post>]>([
+      ['no image', { body: 'Just words.' }],
+      [
+        'a remote cover, even above an upload',
+        { coverImage: 'https://x.example/a.jpg', body: '![a](/a.jpg)' },
+      ],
+      ['a video', { body: 'https://youtu.be/3mlRiF-LeMc' }],
+      ['an upload with no smaller copies', { coverImage: `${ROOT}old.jpg` }],
+    ])('leaves the row text-only: %s', (_, post) => {
+      const html = list(makePost(post))
+      expect(html).toContain('href="hello/"')
+      expect(html).not.toMatch(/<(?:img|picture|source)\b/)
     })
 
     it('escapes the src', () => {
-      expect(thumbSrc(makePost({ coverImage: 'https://x.example/a.jpg?q="><script>' }))).toBe(
-        'https://x.example/a.jpg?q=&quot;&gt;&lt;script&gt;',
+      // Resolves to a.jpg, but is written as the author gave it.
+      expect(thumbSrc({ coverImage: `${ROOT}"><script>/../a.jpg` })).toBe(
+        'https://b.example/&quot;&gt;&lt;script&gt;/../a.jpg',
       )
     })
 
     it('loads the first three at once and the rest lazily', () => {
       const posts = [1, 2, 3, 4, 5].map((n) =>
-        makePost({ slug: `p${n}`, coverImage: `https://x.example/${n}.jpg` }),
+        makePost({ slug: `p${n}`, coverImage: `${ROOT}a.jpg` }),
       )
-      const imgs = renderPostList(posts, 'en-US', ROOT).match(/<img [^>]*>/g)!
+      const imgs = list(...posts).match(/<img [^>]*>/g)!
       expect(imgs.map((img) => img.includes('loading="lazy"'))).toEqual([
         false,
         false,
@@ -1180,6 +1198,122 @@ describe('createRenderer — renderPost', () => {
       '<link rel="alternate" type="application/rss+xml" title="heads-home" href="https://b.example.com/feed.xml" />',
     )
     expect(html).not.toContain('text/markdown')
+  })
+})
+
+describe('createRenderer — smaller copies of uploaded images', () => {
+  const limits = { maxBytes: 5_000_000, maxTotalBytesPerBlog: null }
+  const baseUrl = 'https://b.example/'
+  let dir: string
+  let store: Store
+  let outputDir: string
+  let renderer: ReturnType<typeof createRenderer>
+  let photo: Uint8Array
+
+  beforeAll(async () => {
+    photo = new Uint8Array(await noisePhoto(1000, 500))
+  })
+
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'slopit-'))
+    store = createStore({ dbPath: join(dir, 'test.db') })
+    outputDir = join(dir, 'out')
+    renderer = createRenderer({ store, outputDir, baseUrl })
+  })
+
+  afterEach(() => {
+    store.close()
+    rmSync(dir, { recursive: true, force: true })
+  })
+
+  const upload = (blog: Blog) =>
+    uploadMediaWithVariants(store, renderer, limits, blog, {
+      filename: 'photo.jpg',
+      contentType: 'image/jpeg',
+      bytes: photo,
+    })
+  const read = (blog: Blog, ...path: string[]) =>
+    readFileSync(join(outputDir, blog.id, ...path), 'utf8')
+  // Each <picture>: the files it offers, and its <img>.
+  const pictures = (html: string) =>
+    [...html.matchAll(/<picture><source [^>]*srcset="([^"]*)"[^>]*>(<img .*?>)<\/picture>/g)].map(
+      ([, srcset, img]) => ({
+        copies: srcset.split(', ').map((c) => c.split(' ')[0].slice(baseUrl.length)),
+        img,
+      }),
+    )
+
+  it('offers them on the cover, in the body and in the list; the original stays the source', async () => {
+    const { blog } = createBlog(store, { name: 'bb' })
+    const media = await upload(blog)
+    createPost(store, renderer, blog.id, {
+      title: 'Trip',
+      slug: 'trip',
+      body: `Hi\n\n![A "big" > b & c](${media.url} "Say > \\"hi\\"")\n\n![x](https://cdn.example/x.jpg)`,
+      coverImage: media.url,
+    })
+
+    const page = read(blog, 'trip', 'index.html')
+    const [cover, body, ...rest] = pictures(page)
+    expect(rest).toEqual([])
+    const [thumb] = pictures(read(blog, 'index.html'))
+    for (const { copies, img } of [cover, body, thumb]) {
+      expect(img).toContain(`src="${media.url}"`)
+      expect(copies.length).toBeGreaterThan(1)
+      for (const file of copies) expect(existsSync(join(outputDir, blog.id, file))).toBe(true)
+    }
+    for (const { img } of [cover, body]) expect(img).toContain('width="1000" height="500"')
+    expect(cover.img).toContain('fetchpriority="high"')
+    expect(cover.img).not.toContain('loading="lazy"')
+    expect(body.img).toContain('loading="lazy"')
+    expect(body.img).toContain('alt="A &quot;big&quot; &gt; b &amp; c"')
+    expect(body.img).toContain('title="Say &gt; &quot;hi&quot;"')
+    expect(page).toContain('<img src="https://cdn.example/x.jpg" alt="x">')
+
+    // Link previews and feeds keep the original.
+    expect(page).toMatch(new RegExp(`property="og:image" content="${media.url}"`))
+    const feed = read(blog, 'feed.xml')
+    expect(feed).toContain(media.url)
+    expect(feed).not.toContain('.webp')
+  })
+
+  it('a first body image with no cover above it loads at once, in a draft too', async () => {
+    const { blog } = createBlog(store, { name: 'bb' })
+    const { url } = await upload(blog)
+    renderer.renderPost(
+      blog.id,
+      makePost({ blogId: blog.id, status: 'draft', body: `![a](${url})\n\n![b](${url})` }),
+    )
+    const lazy = pictures(read(blog, 'hello', 'index.html')).map(({ img }) =>
+      img.includes('loading="lazy"'),
+    )
+    expect(lazy).toEqual([false, true])
+  })
+
+  it('leaves every other image alone, another blog’s uploads included', async () => {
+    const mine = createBlog(store, { name: 'mine' }).blog
+    const theirs = createBlog(store, { name: 'theirs' }).blog
+    const own = await upload(mine)
+    const foreign = await upload(theirs)
+    // As uploaded before copies existed.
+    const old = uploadMedia(store, renderer, limits, mine, {
+      filename: 'old.jpg',
+      contentType: 'image/jpeg',
+      bytes: photo,
+    })
+    const urls = [
+      foreign.url,
+      old.url,
+      own.url.replace('b.example', 'elsewhere.example'),
+      `${own.url}?v=1`,
+    ]
+    const body = urls.map((u) => `![i](${u})`).join('\n\n') + `\n\n\`<img src="${own.url}">\``
+    for (const coverImage of urls) {
+      renderer.renderPost(mine.id, makePost({ blogId: mine.id, body, coverImage }))
+      const html = read(mine, 'hello', 'index.html')
+      expect(html).not.toContain('<picture')
+      for (const u of urls) expect(html).toContain(`<img src="${u}" alt="i">`)
+    }
   })
 })
 
