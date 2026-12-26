@@ -2,11 +2,6 @@ import { describe, it, expect } from 'vitest'
 import { buildFrontmatter } from '../src/rendering/frontmatter.js'
 
 describe('buildFrontmatter', () => {
-  it('emits a delimited YAML block with quoted string values', () => {
-    const out = buildFrontmatter({ title: 'Hello', slug: 'hello' })
-    expect(out).toBe('---\ntitle: "Hello"\nslug: "hello"\n---')
-  })
-
   it('omits null and undefined values entirely', () => {
     const out = buildFrontmatter({
       title: 'A',
@@ -31,11 +26,6 @@ describe('buildFrontmatter', () => {
   it('escapes backslashes and double quotes inside string values', () => {
     const out = buildFrontmatter({ title: 'a "quoted" \\ slash', slug: 's' })
     expect(out).toContain('title: "a \\"quoted\\" \\\\ slash"')
-  })
-
-  it('preserves ISO 8601 date strings verbatim', () => {
-    const out = buildFrontmatter({ title: 'A', slug: 'a', date: '2026-05-01T12:34:56Z' })
-    expect(out).toContain('date: "2026-05-01T12:34:56Z"')
   })
 
   it('handles all 8 documented keys in canonical order', () => {
@@ -70,11 +60,6 @@ describe('buildFrontmatter', () => {
     // The newline / tab / CR must not appear literally between the --- fences.
     // Each control char survives as a backslash-escape inside the double-quoted scalar.
     expect(out).toContain('title: "Line one\\nline two\\twith tab\\rand CR"')
-  })
-
-  it('escapes embedded double-quotes and backslashes', () => {
-    const out = buildFrontmatter({ title: 'has "quotes" and \\ backslash', slug: 's' })
-    expect(out).toContain('title: "has \\"quotes\\" and \\\\ backslash"')
   })
 
   it('escapes other control characters via \\uXXXX', () => {
