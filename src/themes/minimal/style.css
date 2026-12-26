@@ -382,6 +382,15 @@ article img {
   margin: 24px auto;
   border-radius: 8px;
 }
+/* A <picture> only offers its <img> in other sizes (rendering/picture.ts);
+   the image lays out as if the wrapper weren't there. */
+picture {
+  display: contents;
+}
+/* Keep <source> from taking up a second gap in a flex row. */
+picture > source {
+  display: none;
+}
 article iframe {
   /* The only iframe a post can contain: the YouTube player renderMarkdown
      builds from a bare YouTube URL. Full column width at 16:9. */

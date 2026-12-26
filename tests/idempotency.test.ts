@@ -152,4 +152,45 @@ describe('idempotencyMiddleware', () => {
     }
     expect(callCount).toBe(2)
   })
+
+  // The first request is held in its handler until one with another key,
+  // sent last, has finished. By then the rest have reached the middleware,
+  // and one key's wait is shown not to block another key.
+  const overlap = async (firstFails: boolean, bodies: string[]) => {
+    let open!: () => void
+    const gate = new Promise<void>((resolve) => (open = resolve))
+    const app = new Hono<{ Variables: { apiKeyHash: string } }>()
+    app.use('*', async (c, next) => {
+      c.set('apiKeyHash', 'h1')
+      await next()
+    })
+    app.use('*', idempotencyMiddleware({ store }))
+    app.post('/slow', async (c) => {
+      if (c.req.header('Idempotency-Key') === 'other') return c.json({ other: true })
+      const n = ++callCount
+      await gate
+      if (firstFails && n === 1) return c.json({ error: 'boom' }, 500)
+      return c.json({ n })
+    })
+    const send = async (key: string, body: string) =>
+      app.request('/slow', { method: 'POST', body, headers: { 'Idempotency-Key': key } })
+    const sameKey = bodies.map((body) => send('k', body))
+    expect((await send('other', 'x')).status).toBe(200)
+    open()
+    return Promise.all(sameKey)
+  }
+
+  it('overlapping requests: same payload shares the result, different payload conflicts', async () => {
+    const [first, retry, different] = await overlap(false, ['a', 'a', 'b'])
+    expect([first.status, retry.status, different.status]).toEqual([200, 200, 422])
+    expect(await retry.json()).toEqual(await first.json())
+    expect(callCount).toBe(1)
+  })
+
+  it('overlapping requests: after a failure one waiter runs and the rest replay it', async () => {
+    const [first, second, third] = await overlap(true, ['a', 'a', 'a'])
+    expect([first.status, second.status, third.status]).toEqual([500, 200, 200])
+    expect(await third.json()).toEqual(await second.json())
+    expect(callCount).toBe(2)
+  })
 })
