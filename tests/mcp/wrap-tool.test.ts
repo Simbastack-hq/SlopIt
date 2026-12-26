@@ -165,6 +165,38 @@ describe('wrapTool', () => {
     })
   })
 
+  it('idempotency: overlapping calls wait, then retry a failure, replay or conflict', async () => {
+    let open!: () => void
+    const gate = new Promise<void>((resolve) => (open = resolve))
+    let calls = 0
+    const cb = wrapTool<{ blog_id: string; idempotency_key?: string; name: string }>(
+      config,
+      'x',
+      { auth: 'required', idempotent: true, crossBlogGuard: true },
+      async (args) => {
+        if (args.idempotency_key === 'other') return { other: true }
+        const call = ++calls
+        await gate
+        if (call === 1) throw new SlopItError('BAD_REQUEST', 'first fails')
+        return { call }
+      },
+    )
+    const send = (idempotency_key: string, name: string) =>
+      cb({ blog_id: blogId, idempotency_key, name }, authExtra())
+    const sameKey = [send('k', 'a'), send('k', 'a'), send('k', 'a'), send('k', 'b')]
+    // Another key finishes while the first call is still held at the gate.
+    expect((await send('other', 'a')).structuredContent).toEqual({ other: true })
+    open()
+    const [failed, retried, replayed, different] = await Promise.all(sameKey)
+    expect(failed.structuredContent).toMatchObject({ error: { code: 'BAD_REQUEST' } })
+    expect(retried.structuredContent).toEqual({ call: 2 })
+    expect(replayed.structuredContent).toEqual({ call: 2 })
+    expect(different.structuredContent).toMatchObject({
+      error: { code: 'IDEMPOTENCY_KEY_CONFLICT' },
+    })
+    expect(calls).toBe(2)
+  })
+
   it('idempotency is skipped when no idempotency_key is passed', async () => {
     let calls = 0
     const cb = wrapTool<{ blog_id: string; idempotency_key?: string }>(

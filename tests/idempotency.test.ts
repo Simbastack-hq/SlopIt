@@ -44,16 +44,10 @@ describe('idempotencyMiddleware', () => {
 
   it('no Idempotency-Key → handler runs every time', async () => {
     const app = makeApp()
-    await app.request('/signup', {
-      method: 'POST',
-      body: '{"a":1}',
-      headers: { 'Content-Type': 'application/json' },
-    })
-    await app.request('/signup', {
-      method: 'POST',
-      body: '{"a":1}',
-      headers: { 'Content-Type': 'application/json' },
-    })
+    // Authenticated, so the missing key is the only reason to skip.
+    const headers = { 'Content-Type': 'application/json', 'X-Test-Key-Hash': 'h1' }
+    await app.request('/signup', { method: 'POST', body: '{"a":1}', headers })
+    await app.request('/signup', { method: 'POST', body: '{"a":1}', headers })
     expect(callCount).toBe(2)
   })
 
@@ -137,24 +131,66 @@ describe('idempotencyMiddleware', () => {
     expect(callCount).toBe(2)
   })
 
-  it('does not record non-2xx responses', async () => {
+  it('does not record a failure: the same request can retry, and its success is replayed', async () => {
+    const app = makeApp()
+    app.post('/flaky', (c) => {
+      callCount++
+      return callCount === 1 ? c.json({ error: 'busy' }, 503) : c.json({ n: callCount })
+    })
+    const headers = {
+      'Content-Type': 'application/json',
+      'Idempotency-Key': 'kfail',
+      'X-Test-Key-Hash': 'h1',
+    }
+    const send = () => app.request('/flaky', { method: 'POST', body: '{}', headers })
+
+    expect((await send()).status).toBe(503)
+    for (const attempt of ['retry', 'replay']) {
+      const res = await send()
+      expect(res.status, attempt).toBe(200)
+      expect(await res.json(), attempt).toEqual({ n: 2 })
+    }
+    expect(callCount).toBe(2)
+  })
+
+  // The first request is held in its handler until one with another key,
+  // sent last, has finished. By then the rest have reached the middleware,
+  // and one key's wait is shown not to block another key.
+  const overlap = async (firstFails: boolean, bodies: string[]) => {
+    let open!: () => void
+    const gate = new Promise<void>((resolve) => (open = resolve))
     const app = new Hono<{ Variables: { apiKeyHash: string } }>()
     app.use('*', async (c, next) => {
-      c.set('apiKeyHash', '')
+      c.set('apiKeyHash', 'h1')
       await next()
     })
     app.use('*', idempotencyMiddleware({ store }))
-    app.post('/fail', () => {
-      throw new Error('boom')
+    app.post('/slow', async (c) => {
+      if (c.req.header('Idempotency-Key') === 'other') return c.json({ other: true })
+      const n = ++callCount
+      await gate
+      if (firstFails && n === 1) return c.json({ error: 'boom' }, 500)
+      return c.json({ n })
     })
-    const headers = { 'Content-Type': 'application/json', 'Idempotency-Key': 'kfail' }
-    try {
-      await app.request('/fail', { method: 'POST', body: '{}', headers })
-    } catch {
-      /* ok */
-    }
-    // Table should be empty for this key
-    const rows = store.db.prepare('SELECT 1 FROM idempotency_keys WHERE key = ?').all('kfail')
-    expect(rows).toHaveLength(0)
+    const send = async (key: string, body: string) =>
+      app.request('/slow', { method: 'POST', body, headers: { 'Idempotency-Key': key } })
+    const sameKey = bodies.map((body) => send('k', body))
+    expect((await send('other', 'x')).status).toBe(200)
+    open()
+    return Promise.all(sameKey)
+  }
+
+  it('overlapping requests: same payload shares the result, different payload conflicts', async () => {
+    const [first, retry, different] = await overlap(false, ['a', 'a', 'b'])
+    expect([first.status, retry.status, different.status]).toEqual([200, 200, 422])
+    expect(await retry.json()).toEqual(await first.json())
+    expect(callCount).toBe(1)
+  })
+
+  it('overlapping requests: after a failure one waiter runs and the rest replay it', async () => {
+    const [first, second, third] = await overlap(true, ['a', 'a', 'a'])
+    expect([first.status, second.status, third.status]).toEqual([500, 200, 200])
+    expect(await third.json()).toEqual(await second.json())
+    expect(callCount).toBe(2)
   })
 })

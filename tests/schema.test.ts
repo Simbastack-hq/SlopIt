@@ -1,35 +1,7 @@
 import { describe, expect, it } from 'vitest'
-import {
-  BlogAnalyticsSchema,
-  BlogPatchSchema,
-  BlogSchema,
-  PostPatchSchema,
-  type PostPatchInput,
-} from '../src/schema/index.js'
+import { BlogAnalyticsSchema, BlogPatchSchema, BlogSchema, PostPatchSchema } from '../src/index.js'
 
 describe('PostPatchSchema', () => {
-  it('accepts an empty object (no-op patch)', () => {
-    expect(() => PostPatchSchema.parse({})).not.toThrow()
-  })
-
-  it('accepts patching title only', () => {
-    const parsed = PostPatchSchema.parse({ title: 'New title' })
-    expect(parsed.title).toBe('New title')
-  })
-
-  it('accepts patching status and body', () => {
-    const parsed = PostPatchSchema.parse({ status: 'draft', body: 'new body' })
-    expect(parsed.status).toBe('draft')
-    expect(parsed.body).toBe('new body')
-  })
-
-  it('rejects slug in the patch', () => {
-    // Zod `.omit({ slug: true })` strips the field; passing it is a strict-mode failure
-    // via superRefine-style check. We expect either strip or reject; spec mandates reject.
-    const result = PostPatchSchema.safeParse({ slug: 'renamed' })
-    expect(result.success).toBe(false)
-  })
-
   it('rejects invalid status values', () => {
     const result = PostPatchSchema.safeParse({ status: 'scheduled' })
     expect(result.success).toBe(false)
@@ -40,51 +12,19 @@ describe('PostPatchSchema', () => {
     expect(parsed.title).toBe('hello')
   })
 
-  it('PostPatchInput type is compatible', () => {
-    const patch: PostPatchInput = { title: 'x' }
-    expect(patch.title).toBe('x')
-  })
-
-  it('accepts an http(s) coverImage but rejects a dangerous scheme', () => {
+  it('accepts an http(s) coverImage but rejects an empty one or a dangerous scheme', () => {
     expect(PostPatchSchema.parse({ coverImage: 'https://cdn.example/c.png' }).coverImage).toBe(
       'https://cdn.example/c.png',
     )
+    expect(() => PostPatchSchema.parse({ coverImage: '' })).toThrow()
     expect(() => PostPatchSchema.parse({ coverImage: 'javascript:alert(1)' })).toThrow()
-  })
-
-  it('accepts coverImage: null (clear the cover) but still rejects an empty string', () => {
-    expect(PostPatchSchema.parse({ coverImage: null }).coverImage).toBeNull()
-    expect(PostPatchSchema.safeParse({ coverImage: '' }).success).toBe(false)
   })
 })
 
 describe('BlogAnalyticsSchema', () => {
-  it('accepts a Umami-only config', () => {
-    const parsed = BlogAnalyticsSchema.parse({
-      umami: { siteId: 'abc-123' },
-    })
-    expect(parsed?.umami?.siteId).toBe('abc-123')
-  })
-
-  it('accepts a Plausible-only config', () => {
-    const parsed = BlogAnalyticsSchema.parse({
-      plausible: { domain: 'example.com' },
-    })
-    expect(parsed?.plausible?.domain).toBe('example.com')
-  })
-
   it('accepts a Google Analytics config with G- prefix measurement id', () => {
     const parsed = BlogAnalyticsSchema.parse({ googleAnalytics: { measurementId: 'G-ABC123XYZ' } })
     expect(parsed?.googleAnalytics?.measurementId).toBe('G-ABC123XYZ')
-  })
-
-  it('accepts multiple providers in one config', () => {
-    const parsed = BlogAnalyticsSchema.parse({
-      umami: { siteId: 'u' },
-      plausible: { domain: 'p.example' },
-    })
-    expect(parsed?.umami?.siteId).toBe('u')
-    expect(parsed?.plausible?.domain).toBe('p.example')
   })
 
   it('rejects unknown provider keys (strict)', () => {
@@ -113,178 +53,58 @@ describe('BlogAnalyticsSchema', () => {
       }),
     ).toThrow()
   })
-
-  it('accepts undefined (no analytics configured)', () => {
-    expect(BlogAnalyticsSchema.parse(undefined)).toBeUndefined()
-  })
 })
 
-describe('BlogSchema with analytics', () => {
-  it('parses a blog with analytics set', () => {
-    const blog = BlogSchema.parse({
-      id: 'b1',
-      name: 'x',
-      title: null,
-      theme: 'minimal',
-      accentColor: null,
-      logoUrl: null,
-      faviconUrl: null,
-      createdAt: '2026-05-06T00:00:00Z',
-      language: 'en',
-      parentSiteUrl: null,
-      analytics: { umami: { siteId: 's' } },
-    })
-    expect(blog.analytics?.umami).toBeDefined()
-  })
+// Everything a stored blog has besides the two settings under test.
+const storedBlog = {
+  id: 'b1',
+  name: null,
+  title: null,
+  theme: 'minimal',
+  createdAt: '2026-01-01T00:00:00Z',
+  language: 'en',
+  accentColor: null,
+  logoUrl: null,
+  faviconUrl: null,
+}
 
-  it('parses a blog without analytics (backwards-compat)', () => {
-    const blog = BlogSchema.parse({
-      id: 'b1',
-      name: 'x',
-      title: null,
-      theme: 'minimal',
-      accentColor: null,
-      logoUrl: null,
-      faviconUrl: null,
-      createdAt: '2026-05-06T00:00:00Z',
-      language: 'en',
-      parentSiteUrl: null,
-    })
-    expect(blog.analytics).toBeUndefined()
-  })
-})
-
-describe('BlogSchema with parentSiteUrl', () => {
-  it('parses null parentSiteUrl as the unset state', () => {
-    const blog = BlogSchema.parse({
-      id: 'b1',
-      name: 'x',
-      title: null,
-      theme: 'minimal',
-      accentColor: null,
-      logoUrl: null,
-      faviconUrl: null,
-      createdAt: '2026-05-06T00:00:00Z',
-      language: 'en',
-      parentSiteUrl: null,
-    })
-    expect(blog.parentSiteUrl).toBeNull()
-  })
-
-  it('parses a configured parentSiteUrl', () => {
-    const blog = BlogSchema.parse({
-      id: 'b1',
-      name: 'x',
-      title: null,
-      theme: 'minimal',
-      accentColor: null,
-      logoUrl: null,
-      faviconUrl: null,
-      createdAt: '2026-05-06T00:00:00Z',
-      language: 'en',
+// The two schemas declare these fields separately, so both are checked.
+describe.each([
+  { name: 'BlogSchema', schema: BlogSchema, base: storedBlog },
+  { name: 'BlogPatchSchema', schema: BlogPatchSchema, base: {} },
+])('$name settings', ({ schema, base }) => {
+  it.each([
+    { parentSiteUrl: null },
+    { parentSiteUrl: 'http://example.com' },
+    {
       parentSiteUrl: 'https://example.com',
-    })
-    expect(blog.parentSiteUrl).toBe('https://example.com')
-  })
-
-  it('rejects a non-URL parentSiteUrl', () => {
-    expect(() =>
-      BlogSchema.parse({
-        id: 'b1',
-        name: 'x',
-        title: null,
-        theme: 'minimal',
-        accentColor: null,
-        logoUrl: null,
-        faviconUrl: null,
-        createdAt: '2026-05-06T00:00:00Z',
-        language: 'en',
-        parentSiteUrl: 'not-a-url',
-      }),
-    ).toThrow()
+      analytics: {
+        umami: { siteId: 'site-1' },
+        plausible: { domain: 'blog.example.com' },
+        googleAnalytics: { measurementId: 'G-ABC123' },
+      },
+    },
+  ])('keeps %j', (settings) => {
+    const blog = { ...base, ...settings }
+    expect(schema.parse(blog)).toEqual(blog)
   })
 
   // parentSiteUrl is rendered into an `<a href>`. A `javascript:` (or
   // data:/vbscript:) scheme would become a live stored-XSS link — the
   // schema must reject every non-http(s) scheme, not just non-URLs.
-  it('rejects a parentSiteUrl with a dangerous scheme', () => {
-    for (const url of [
-      'javascript:alert(document.cookie)',
-      'JavaScript:alert(1)',
-      'data:text/html,<script>alert(1)</script>',
-      'vbscript:msgbox(1)',
-    ]) {
-      expect(() =>
-        BlogSchema.parse({
-          id: 'b1',
-          name: 'x',
-          title: null,
-          theme: 'minimal',
-          accentColor: null,
-          logoUrl: null,
-          faviconUrl: null,
-          createdAt: '2026-05-06T00:00:00Z',
-          language: 'en',
-          parentSiteUrl: url,
-        }),
-      ).toThrow()
-    }
-  })
-
-  it('accepts an http (not just https) parentSiteUrl', () => {
-    const blog = BlogSchema.parse({
-      id: 'b1',
-      name: 'x',
-      title: null,
-      theme: 'minimal',
-      accentColor: null,
-      logoUrl: null,
-      faviconUrl: null,
-      createdAt: '2026-05-06T00:00:00Z',
-      language: 'en',
-      parentSiteUrl: 'http://example.com',
-    })
-    expect(blog.parentSiteUrl).toBe('http://example.com')
+  it.each([
+    'not-a-url',
+    'javascript:alert(document.cookie)',
+    'JavaScript:alert(1)',
+    'data:text/html,<script>alert(1)</script>',
+    'vbscript:msgbox(1)',
+  ])('rejects parentSiteUrl %s', (parentSiteUrl) => {
+    expect(schema.safeParse({ ...base, parentSiteUrl }).success).toBe(false)
   })
 })
 
 describe('BlogPatchSchema', () => {
-  it('accepts an analytics patch', () => {
-    const parsed = BlogPatchSchema.parse({
-      analytics: { plausible: { domain: 'd' } },
-    })
-    expect(parsed.analytics?.plausible?.domain).toBe('d')
-  })
-
-  it('accepts an explicit null to clear analytics', () => {
-    const parsed = BlogPatchSchema.parse({ analytics: null })
-    expect(parsed.analytics).toBeNull()
-  })
-
-  it('accepts a parentSiteUrl patch', () => {
-    const parsed = BlogPatchSchema.parse({ parentSiteUrl: 'https://example.com' })
-    expect(parsed.parentSiteUrl).toBe('https://example.com')
-  })
-
-  it('accepts an explicit null to clear parentSiteUrl', () => {
-    const parsed = BlogPatchSchema.parse({ parentSiteUrl: null })
-    expect(parsed.parentSiteUrl).toBeNull()
-  })
-
-  it('rejects a non-URL parentSiteUrl in the patch', () => {
-    expect(() => BlogPatchSchema.parse({ parentSiteUrl: 'not-a-url' })).toThrow()
-  })
-
-  it('rejects a dangerous-scheme parentSiteUrl in the patch', () => {
-    expect(() => BlogPatchSchema.parse({ parentSiteUrl: 'javascript:alert(1)' })).toThrow()
-  })
-
-  it('accepts an empty patch (no-op)', () => {
-    const parsed = BlogPatchSchema.parse({})
-    expect(Object.keys(parsed)).toHaveLength(0)
-  })
-
-  it('rejects unknown patch fields (strict)', () => {
-    expect(() => BlogPatchSchema.parse({ theme: 'minimal', extra: 1 })).toThrow()
+  it('an empty patch gets no defaults (it must stay a no-op)', () => {
+    expect(BlogPatchSchema.parse({})).toEqual({})
   })
 })

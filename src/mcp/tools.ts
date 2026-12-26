@@ -4,7 +4,7 @@ import type { ToolAnnotations } from '@modelcontextprotocol/sdk/types.js'
 import { updateBlog } from '../blogs.js'
 import { SlopItError } from '../errors.js'
 import { deleteFact, listFacts, setFact, SetFactInputSchema } from '../facts.js'
-import { uploadMedia, listMedia, deleteMedia } from '../media.js'
+import { uploadMediaWithVariants, listMedia, deleteMedia } from '../media.js'
 import type { MediaLimits } from '../media.js'
 import { createPost, deletePost, getPost, listPosts, updatePost } from '../posts.js'
 import { previewFields } from '../preview.js'
@@ -459,7 +459,7 @@ export function registerTools(server: McpServer, config: McpServerConfig): void 
     {
       ...meta('Upload image', CREATE),
       description:
-        'Upload an image (JPEG/PNG/GIF/WebP, max 5MB) as base64 in `data_base64`. Returns a public URL — use it as ![alt](url) in post markdown or pass as coverImage.',
+        'Upload an image you may publish (JPEG/PNG/GIF/WebP, max 5MB) as base64 in `data_base64`. Returns a public URL for ![alt](url) in post markdown or for coverImage. SlopIt can serve smaller copies of uploaded images.',
       inputSchema: UploadMediaInputSchema,
       outputSchema: MediaOutput,
     },
@@ -467,7 +467,7 @@ export function registerTools(server: McpServer, config: McpServerConfig): void 
       config,
       'upload_media',
       { auth: 'required', idempotent: true, crossBlogGuard: true },
-      (args, ctx) => {
+      async (args, ctx) => {
         const renderer = config.rendererFor(ctx.blog!)
         const blog = ctx.blog!
         const maxBytes =
@@ -483,7 +483,7 @@ export function registerTools(server: McpServer, config: McpServerConfig): void 
         if (bytes.length === 0) {
           throw new SlopItError('BAD_REQUEST', 'data_base64 decoded to zero bytes', {})
         }
-        const media = uploadMedia(config.store, renderer, limits, ctx.blog!, {
+        const media = await uploadMediaWithVariants(config.store, renderer, limits, ctx.blog!, {
           filename: args.filename,
           contentType: args.content_type,
           bytes: new Uint8Array(bytes),

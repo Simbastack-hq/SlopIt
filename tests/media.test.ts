@@ -1,7 +1,8 @@
-import { describe, it, expect } from 'vitest'
+import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest'
 import {
   mkdtempSync,
   readFileSync,
+  readdirSync,
   existsSync,
   writeFileSync as fsWriteFileSync,
   mkdirSync,
@@ -9,10 +10,20 @@ import {
 } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
+import { crc32 } from 'node:zlib'
+import sharp from 'sharp'
 import { createStore } from '../src/db/store.js'
 import { createRenderer } from '../src/rendering/generator.js'
-import { uploadMedia, listMedia, getMedia, deleteMedia } from '../src/media.js'
+import {
+  uploadMedia,
+  uploadMediaWithVariants,
+  listMedia,
+  getMedia,
+  deleteMedia,
+  loadHostedImages,
+} from '../src/media.js'
 import type { Blog } from '../src/schema/index.js'
+import { noiseImage, noisePhoto } from './noise-image.js'
 
 const PNG_BYTES = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
 
@@ -165,6 +176,214 @@ describe('uploadMedia', () => {
       .prepare('SELECT COUNT(*) as c FROM media WHERE blog_id = ?')
       .get('blog_test') as { c: number }
     expect(count.c).toBe(0)
+  })
+})
+
+describe('uploadMediaWithVariants', () => {
+  const LIMITS = { maxBytes: 50_000_000, maxTotalBytesPerBlog: null }
+
+  function fixtures() {
+    const f = makeFixtures()
+    const { store, renderer, blog } = f
+    return {
+      ...f,
+      upload: (bytes: Buffer, contentType = 'image/jpeg') =>
+        uploadMediaWithVariants(store, renderer, LIMITS, blog, {
+          filename: 'photo',
+          contentType,
+          bytes: new Uint8Array(bytes),
+        }),
+      files: () => readdirSync(renderer.mediaDir(blog.id)).sort(),
+      hosted: () => loadHostedImages(store, blog.id, renderer.baseUrl),
+    }
+  }
+
+  let logged: ReturnType<typeof vi.spyOn>
+  beforeEach(() => {
+    logged = vi.spyOn(console, 'error').mockImplementation(() => {})
+  })
+  afterEach(() => {
+    logged.mockRestore()
+  })
+
+  it('stores the original untouched, plus WebP copies that each weigh less', async () => {
+    const { store, renderer, blog, upload, files } = fixtures()
+    const original = await noisePhoto(1500, 1000)
+    const media = await upload(original)
+
+    const dir = renderer.mediaDir(blog.id)
+    expect(media).toEqual(getMedia(store, renderer, blog.id, media.id))
+    expect(media.bytes).toBe(original.length)
+    expect(readFileSync(join(dir, `${media.id}.jpg`)).equals(original)).toBe(true)
+
+    const widths = [480, 960, 1344]
+    expect(files()).toEqual(
+      [...widths.map((w) => `${media.id}-${w}.webp`), `${media.id}.jpg`].sort(),
+    )
+    for (const w of widths) {
+      const copy = readFileSync(join(dir, `${media.id}-${w}.webp`))
+      expect(await sharp(copy).metadata()).toMatchObject({ format: 'webp', width: w })
+      expect(copy.length).toBeLessThan(original.length)
+    }
+    expect(logged).not.toHaveBeenCalled()
+  })
+
+  it('turns a rotated photo upright and never enlarges it', async () => {
+    const { renderer, blog, upload, files, hosted } = fixtures()
+    const media = await upload(
+      await noiseImage(1200, 800).withMetadata({ orientation: 6 }).jpeg({ quality: 95 }).toBuffer(),
+    )
+    expect(files()).toEqual([`${media.id}-480.webp`, `${media.id}-800.webp`, `${media.id}.jpg`])
+    expect(hosted().get(media.url)).toMatchObject({ width: 800, height: 1200 })
+    const copy = join(renderer.mediaDir(blog.id), `${media.id}-800.webp`)
+    expect(await sharp(readFileSync(copy)).metadata()).toMatchObject({ width: 800, height: 1200 })
+  })
+
+  // A PNG with an acTL chunk after IHDR, which is what makes it animated.
+  async function animatedPng(): Promise<Buffer> {
+    const png = await noiseImage(600, 400).png().toBuffer()
+    const chunk = Buffer.alloc(20)
+    chunk.writeUInt32BE(8, 0)
+    chunk.write('acTL', 4, 'latin1')
+    chunk.writeUInt32BE(1, 8)
+    chunk.writeUInt32BE(crc32(chunk.subarray(4, 16)), 16)
+    const afterIhdr = 8 + 25
+    return Buffer.concat([png.subarray(0, afterIhdr), chunk, png.subarray(afterIhdr)])
+  }
+  const frames = async () =>
+    sharp(
+      [await noiseImage(500, 400).png().toBuffer(), await noiseImage(500, 400).png().toBuffer()],
+      {
+        join: { animated: true },
+      },
+    )
+
+  it.each<[string, string, boolean, () => Promise<Buffer>]>([
+    ['a small image', 'image/jpeg', false, () => noiseImage(100, 80).jpeg().toBuffer()],
+    [
+      'one WebP would not make smaller',
+      'image/jpeg',
+      false,
+      () => noiseImage(800, 600).jpeg({ quality: 50 }).toBuffer(),
+    ],
+    [
+      'an animated GIF',
+      'image/gif',
+      false,
+      // Least palette effort: noise is slow to quantize, and as large either way.
+      async () => (await frames()).gif({ effort: 1 }).toBuffer(),
+    ],
+    ['an animated WebP', 'image/webp', false, async () => (await frames()).webp().toBuffer()],
+    ['an animated PNG', 'image/png', false, animatedPng],
+    [
+      'an SVG labelled PNG',
+      'image/png',
+      false,
+      () =>
+        Promise.resolve(
+          Buffer.from(
+            `<svg xmlns="http://www.w3.org/2000/svg" width="900" height="900">${' '.repeat(60_000)}</svg>`,
+          ),
+        ),
+    ],
+    [
+      'a truncated JPEG',
+      'image/jpeg',
+      true,
+      async () => (await noisePhoto(1500, 1000)).subarray(0, 200_000),
+    ],
+    [
+      'too many pixels to decode safely',
+      'image/png',
+      true,
+      () =>
+        sharp({ create: { width: 6400, height: 6400, channels: 3, background: '#888' } })
+          .png({ compressionLevel: 1 })
+          .toBuffer(),
+    ],
+  ])('keeps the original only: %s', async (_, contentType, isFailure, make) => {
+    const { renderer, blog, upload, files, hosted } = fixtures()
+    const bytes = await make()
+    const media = await upload(bytes, contentType)
+    expect(files()).toEqual([media.url.split('/').at(-1)])
+    expect(readFileSync(join(renderer.mediaDir(blog.id), files()[0])).equals(bytes)).toBe(true)
+    expect(hosted().size).toBe(0)
+    expect(logged).toHaveBeenCalledTimes(isFailure ? 1 : 0)
+  })
+
+  describe('a burst of uploads', () => {
+    // These test slots, not resolution: quick to encode, padded past the size
+    // below which no copies are made.
+    const tinyPhoto = async () => Buffer.concat([await noisePhoto(32, 32), Buffer.alloc(60_000)])
+
+    // The wait limit passes only when a test says so, however slow the machine.
+    beforeEach(() => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    })
+    afterEach(() => {
+      vi.useRealTimers()
+    })
+
+    it('makes copies for two at once and 32 waiting; the next keeps its original only', async () => {
+      const { upload, hosted } = fixtures()
+      const bytes = await tinyPhoto()
+      const uploads = await Promise.all(Array.from({ length: 35 }, () => upload(bytes)))
+      expect(uploads.map((m) => hosted().has(m.url))).toEqual([
+        ...Array.from({ length: 34 }, () => true),
+        false,
+      ])
+      expect(vi.getTimerCount()).toBe(0)
+    })
+
+    it('limits the bytes waiting, and still takes a smaller image', async () => {
+      const { upload, hosted } = fixtures()
+      const small = await tinyPhoto()
+      const big = Buffer.concat([small, Buffer.alloc(9_000_000)])
+      const uploads = await Promise.all([small, small, big, big, small].map((b) => upload(b)))
+      expect(uploads.map((m) => hosted().has(m.url))).toEqual([true, true, true, false, true])
+    })
+
+    it('gives up waiting after a while, and frees slots when images fail', async () => {
+      const { upload, hosted } = fixtures()
+      const good = await tinyPhoto()
+      const broken = (await noisePhoto(1500, 1000)).subarray(0, 200_000)
+      const uploading = Promise.all([broken, broken, good].map((b) => upload(b)))
+      vi.advanceTimersByTime(10_000)
+      await uploading
+      expect(hosted().size).toBe(0)
+
+      const next = await Promise.all([broken, broken, good, good].map((b) => upload(b)))
+      expect(next.map((m) => hosted().has(m.url))).toEqual([false, false, true, true])
+      expect(vi.getTimerCount()).toBe(0)
+    })
+  })
+
+  it('leaves no copies behind when they cannot be recorded', async () => {
+    const { store, upload, files } = fixtures()
+    store.db.exec(
+      "CREATE TRIGGER no_update BEFORE UPDATE ON media BEGIN SELECT RAISE(ABORT, 'disk full'); END",
+    )
+    const media = await upload(await noisePhoto(800, 600))
+    expect(files()).toEqual([`${media.id}.jpg`])
+    expect(logged).toHaveBeenCalledTimes(1)
+  })
+
+  it('leaves no files behind when the image is deleted while its copies are made', async () => {
+    const { store, renderer, blog, upload, files } = fixtures()
+    const uploading = upload(await noisePhoto(800, 600))
+    deleteMedia(store, renderer, blog.id, listMedia(store, renderer, blog.id)[0].id)
+    await uploading
+    expect(files()).toEqual([])
+  })
+
+  it('deleteMedia removes the copies too, and no other upload’s', async () => {
+    const { store, renderer, blog, upload, files, hosted } = fixtures()
+    const bytes = await noisePhoto(800, 600)
+    const gone = await upload(bytes)
+    const kept = await upload(bytes)
+    deleteMedia(store, renderer, blog.id, gone.id)
+    expect(files()).toEqual([`${kept.id}-480.webp`, `${kept.id}-800.webp`, `${kept.id}.jpg`])
+    expect([...hosted().keys()]).toEqual([kept.url])
   })
 })
 

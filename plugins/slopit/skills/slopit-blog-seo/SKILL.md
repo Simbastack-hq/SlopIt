@@ -85,7 +85,7 @@ No web search, or no clear phrase (common for data posts)? Say so, and write for
 - **The fact:** put the first-hand fact in the body with units and dates, e.g. "cold starts dropped from 1.9 s to 310 ms after the 2.4 release in September 2026".
 - **Sources:** link the primary source for every factual claim that isn't the human's own data.
 - **Internal links:** 2 to 4 links to the blog's own published posts, as full URLs, with anchor text that names the topic ("how we cut cold starts"), never "click here" or "this post". Drafts return 404, so link published posts only. If the blog has fewer posts, link what exists. Links to the human's own product are fine. If the post compares their product with others, say it's theirs.
-- **Images:** alt text on every image that says what it shows, with the number if it's a chart: `![Bar chart: p95 latency fell from 1.9 s to 310 ms after v2.4](url)`. Upload with `upload_media`, or use an HTTPS URL you've checked loads. No image to hand? Skip it. A markdown table works for numbers.
+- **Images:** alt text on every image that says what it shows, with the number if it's a chart: `![Bar chart: p95 latency fell from 1.9 s to 310 ms after v2.4](url)`. Upload images you may publish with `upload_media` so SlopIt can serve smaller copies. Otherwise use an HTTPS URL you've checked loads. No image to hand? Skip it. A markdown table works for numbers.
 
 ### 5. Set the fields
 
@@ -99,7 +99,7 @@ Only the fields in `GET /api/schema` exist. Anything else, such as `metaDescript
 | `seoDescription` | About 150 to 155 characters on what the reader gets, with the fact if it fits. This is the meta description. Max 300. |
 | `excerpt` | One or two sentences for the post list. Max 300. |
 | `tags` | 2 to 5 topics. Reuse the blog's existing tags where they fit. |
-| `coverImage` | Optional HTTPS image URL, used as the link-preview image. |
+| `coverImage` | Optional HTTPS image URL. Prefer an uploaded image. Shown above the post and used as the link-preview image. |
 | `author` | Only with the human's say-so (see Voice and byline). |
 | `language` | Only when it differs from the blog's. |
 | `status` | `"draft"` or `"published"`. Ask the human which. If nobody is around to answer, save a draft. The API defaults to published. |

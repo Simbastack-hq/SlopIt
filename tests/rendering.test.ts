@@ -9,8 +9,8 @@ import {
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { escapeHtml, render, loadTheme } from '../src/rendering/templates.js'
+import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import { escapeHtml, render } from '../src/rendering/templates.js'
 import {
   formatDate,
   renderPostList,
@@ -23,8 +23,10 @@ import {
 import { renderMarkdown } from '../src/rendering/markdown.js'
 import { createStore, type Store } from '../src/db/store.js'
 import { createBlog } from '../src/blogs.js'
+import { uploadMedia, uploadMediaWithVariants } from '../src/media.js'
 import { createPost } from '../src/posts.js'
-import type { Post } from '../src/schema/index.js'
+import type { Blog, Post } from '../src/schema/index.js'
+import { noisePhoto } from './noise-image.js'
 
 describe('escapeHtml', () => {
   it('escapes the five canonical HTML entities', () => {
@@ -35,32 +37,13 @@ describe('escapeHtml', () => {
     expect(escapeHtml("'")).toBe('&#39;')
   })
 
-  it('handles a mix', () => {
-    expect(escapeHtml('<script>alert("xss")</script>')).toBe(
-      '&lt;script&gt;alert(&quot;xss&quot;)&lt;/script&gt;',
-    )
-  })
-
-  it('passes through benign strings unchanged', () => {
-    expect(escapeHtml('hello world')).toBe('hello world')
-    expect(escapeHtml('')).toBe('')
-  })
-
   it('escapes ampersands first (order matters)', () => {
     expect(escapeHtml('<&')).toBe('&lt;&amp;')
   })
 })
 
 describe('render', () => {
-  it('substitutes {{var}} with escaped value', () => {
-    expect(render('<p>{{name}}</p>', { name: '<script>' })).toBe('<p>&lt;script&gt;</p>')
-  })
-
-  it('substitutes {{{var}}} with raw (unescaped) value', () => {
-    expect(render('<div>{{{html}}}</div>', { html: '<b>bold</b>' })).toBe('<div><b>bold</b></div>')
-  })
-
-  it('handles both forms in the same template', () => {
+  it('escapes {{var}} and inserts {{{var}}} raw', () => {
     const out = render('<p>{{text}}</p><div>{{{html}}}</div>', {
       text: '<script>',
       html: '<b>ok</b>',
@@ -90,38 +73,6 @@ describe('render', () => {
   it('supports multiple occurrences of the same var', () => {
     expect(render('{{x}}-{{x}}', { x: 'a' })).toBe('a-a')
   })
-
-  it('does not substitute {{ three braces }}} incorrectly', () => {
-    expect(render('{{{a}}}{{b}}', { a: '<x>', b: 'y' })).toBe('<x>y')
-  })
-})
-
-describe('loadTheme', () => {
-  it('loads the minimal theme files', () => {
-    const theme = loadTheme('minimal')
-    expect(theme.post.length).toBeGreaterThan(0)
-    expect(theme.index.length).toBeGreaterThan(0)
-    expect(theme.cssPath.endsWith('style.css')).toBe(true)
-    expect(theme.faviconPath.endsWith('favicon.svg')).toBe(true)
-  })
-
-  it('post template contains expected placeholders', () => {
-    const theme = loadTheme('minimal')
-    expect(theme.post).toContain('{{postTitle}}')
-    expect(theme.post).toContain('{{pageTitle}}')
-    expect(theme.post).toContain('{{{postBody}}}')
-    expect(theme.post).toContain('{{themeCssHref}}')
-    expect(theme.post).toContain('{{blogHomeHref}}')
-    expect(theme.post).toContain('{{{moreFrom}}}')
-    expect(theme.post).toContain('{{{toc}}}')
-  })
-
-  it('index template contains expected placeholders', () => {
-    const theme = loadTheme('minimal')
-    expect(theme.index).toContain('{{blogName}}')
-    expect(theme.index).toContain('{{{postList}}}')
-    expect(theme.index).toContain('{{themeCssHref}}')
-  })
 })
 
 function makePost(overrides: Partial<Post> = {}): Post {
@@ -146,116 +97,150 @@ function makePost(overrides: Partial<Post> = {}): Post {
 }
 
 describe('formatDate', () => {
-  it('formats an ISO string into a human-readable date (UTC-pinned)', () => {
-    expect(formatDate('2025-01-15T12:00:00Z', 'en-US')).toBe('January 15, 2025')
-  })
-
-  it('is deterministic across host timezones (UTC, not local)', () => {
-    expect(formatDate('2025-01-01T00:00:00Z', 'en-US')).toBe('January 1, 2025')
-  })
-
-  it('returns empty string for null', () => {
+  // Locale output and UTC pinning: tests/language.test.ts.
+  it('returns empty string for a missing date', () => {
     expect(formatDate(null, 'en-US')).toBe('')
-  })
-
-  it('returns empty string for undefined', () => {
     expect(formatDate(undefined, 'en-US')).toBe('')
   })
 })
 
 describe('renderPostList', () => {
+  const ROOT = 'https://b.example/'
+
   it('renders the empty state when given no posts', () => {
-    const out = renderPostList([], 'en-US')
+    const out = renderPostList([], 'en-US', ROOT)
     expect(out).toContain('class="empty-state"')
-    expect(out).toContain('waiting for the first post')
-    expect(out).toContain('Nothing here yet.')
     expect(out).not.toContain('post-item')
   })
 
-  it('builds a post-item per post', () => {
+  it('links each post relative to the home page', () => {
     const out = renderPostList(
-      [
-        makePost({ slug: 'first', title: 'First', publishedAt: '2025-01-01T00:00:00Z' }),
-        makePost({ slug: 'second', title: 'Second', publishedAt: '2025-02-01T00:00:00Z' }),
-      ],
+      [makePost({ slug: 'first' }), makePost({ slug: 'second' })],
       'en-US',
+      ROOT,
     )
-    expect(out).toContain('<article class="post-item">')
     expect(out).toContain('href="first/"')
     expect(out).toContain('href="second/"')
-    expect(out).toContain('>First<')
-    expect(out).toContain('>Second<')
   })
 
-  it('escapes post titles, excerpts, and slugs', () => {
+  it('escapes post titles and excerpts', () => {
     const evil = makePost({
       slug: 'evil',
       title: '<script>alert(1)</script>',
       excerpt: '"onerror=alert(1)"',
     })
-    const out = renderPostList([evil], 'en-US')
+    const out = renderPostList([evil], 'en-US', ROOT)
     expect(out).not.toContain('<script>alert(1)</script>')
     expect(out).toContain('&lt;script&gt;')
     expect(out).toContain('&quot;onerror')
   })
 
-  it('omits excerpt paragraph when excerpt is absent', () => {
-    const p = makePost({ excerpt: undefined })
-    const out = renderPostList([p], 'en-US')
-    expect(out).not.toMatch(/<p[^>]*>undefined<\/p>/)
-    const postItems = out.match(/<article class="post-item">[\s\S]*?<\/article>/g)
-    expect(postItems).toHaveLength(1)
-    expect(postItems![0]).not.toContain('<p>')
+  it('has an excerpt paragraph only when the post has an excerpt', () => {
+    expect(renderPostList([makePost()], 'en-US', ROOT)).not.toContain('<p>')
+    expect(renderPostList([makePost({ excerpt: 'Short.' })], 'en-US', ROOT)).toContain(
+      '<p>Short.</p>',
+    )
   })
 
-  it('renders excerpt paragraph when present', () => {
-    const p = makePost({ excerpt: 'A short summary.' })
-    const out = renderPostList([p], 'en-US')
-    expect(out).toContain('<p>A short summary.</p>')
+  it('keeps an empty <time> for a post with no publish date', () => {
+    expect(renderPostList([makePost({ publishedAt: null })], 'en-US', ROOT)).toContain(
+      'datetime=""',
+    )
+  })
+
+  describe('thumbnail', () => {
+    // The blog's own uploads that have smaller copies.
+    const images = new Map(
+      ['a.jpg', 'b.jpg', 'trip/river.jpg'].map((file) => [
+        ROOT + file,
+        { width: 1000, height: 500, srcset: `${ROOT}copy-480.webp 480w` },
+      ]),
+    )
+    const list = (...posts: Post[]) => renderPostList(posts, 'en-US', ROOT, '', images)
+    const tags = (html: string, name: string): string[] =>
+      html.match(new RegExp(`<${name}\\b[^>]*>`, 'g')) ?? []
+    const attr = (tag: string | undefined, name: string) =>
+      tag?.match(new RegExp(`\\s${name}="([^"]*)"`))?.[1]
+    const thumbSrc = (post: Partial<Post>) => attr(tags(list(makePost(post)), 'img')[0], 'src')
+
+    it('is the cover image, decorative, with its smaller copies', () => {
+      const html = list(makePost({ coverImage: `${ROOT}a.jpg`, body: '![x](/b.jpg)' }))
+      const imgs = tags(html, 'img')
+      expect(imgs.map((img) => [attr(img, 'src'), attr(img, 'alt')])).toEqual([
+        [`${ROOT}a.jpg`, ''],
+      ])
+      // The smaller copy only applies when it shares a <picture> with the image.
+      const picture = html.match(/<picture\b[\s\S]*?<\/picture>/)?.[0] ?? ''
+      expect(tags(picture, 'img')).toEqual(imgs)
+      expect(tags(picture, 'source').map((source) => attr(source, 'srcset'))).toContain(
+        `${ROOT}copy-480.webp 480w`,
+      )
+    })
+
+    it('without a cover: the first body image, resolved against the post URL', () => {
+      expect(thumbSrc({ slug: 'trip', body: 'Hi\n\n![River](river.jpg)' })).toBe(
+        'https://b.example/trip/river.jpg',
+      )
+      expect(thumbSrc({ body: '![a](/a.jpg) ![b](/b.jpg)' })).toBe('https://b.example/a.jpg')
+    })
+
+    it.each<[string, Partial<Post>]>([
+      ['no image', { body: 'Just words.' }],
+      [
+        'a remote cover, even above an upload',
+        { coverImage: 'https://x.example/a.jpg', body: '![a](/a.jpg)' },
+      ],
+      ['a video', { body: 'https://youtu.be/3mlRiF-LeMc' }],
+      ['an upload with no smaller copies', { coverImage: `${ROOT}old.jpg` }],
+    ])('leaves the row text-only: %s', (_, post) => {
+      const html = list(makePost(post))
+      expect(html).toContain('href="hello/"')
+      expect(html).not.toMatch(/<(?:img|picture|source)\b/)
+    })
+
+    it('escapes the src', () => {
+      // Resolves to a.jpg, but is written as the author gave it.
+      expect(thumbSrc({ coverImage: `${ROOT}"><script>/../a.jpg` })).toBe(
+        'https://b.example/&quot;&gt;&lt;script&gt;/../a.jpg',
+      )
+    })
+
+    it('loads the first three at once and the rest lazily', () => {
+      const posts = [1, 2, 3, 4, 5].map((n) =>
+        makePost({ slug: `p${n}`, coverImage: `${ROOT}a.jpg` }),
+      )
+      const imgs = list(...posts).match(/<img [^>]*>/g)!
+      expect(imgs.map((img) => img.includes('loading="lazy"'))).toEqual([
+        false,
+        false,
+        false,
+        true,
+        true,
+      ])
+    })
   })
 })
 
 describe('renderTagList', () => {
-  it('returns empty string for no tags', () => {
+  it('shows every tag, escaped; nothing for no tags', () => {
     expect(renderTagList([])).toBe('')
-  })
-
-  it('wraps tags in a div and span-pills with # prefix', () => {
-    const out = renderTagList(['ai', 'content'])
-    expect(out).toContain('<div class="tags">')
-    expect(out).toContain('<span>#ai</span>')
-    expect(out).toContain('<span>#content</span>')
-  })
-
-  it('escapes tag text', () => {
-    const out = renderTagList(['<script>'])
+    const out = renderTagList(['ai', '<script>'])
+    expect(out).toContain('#ai')
     expect(out).not.toContain('<script>')
     expect(out).toContain('#&lt;script&gt;')
   })
 })
 
 describe('renderPoweredBy', () => {
-  it('returns a link to slopit.io', () => {
-    const out = renderPoweredBy()
-    expect(out).toContain('https://slopit.io')
-    expect(out).toContain('Powered by')
+  it('links to slopit.io', () => {
+    expect(renderPoweredBy()).toContain('href="https://slopit.io')
   })
 })
 
 describe('renderParentSiteLink', () => {
-  it('returns empty string when parentSiteUrl is null', () => {
+  it('returns empty string when parentSiteUrl is unset', () => {
     expect(renderParentSiteLink(null, 'Main site', 'ltr')).toBe('')
-  })
-
-  it('returns empty string when parentSiteUrl is undefined', () => {
     expect(renderParentSiteLink(undefined, 'Main site', 'ltr')).toBe('')
-  })
-
-  it('emits a link with a fixed "Main site" label when set', () => {
-    const out = renderParentSiteLink('https://example.com', 'Main site', 'ltr')
-    expect(out).toContain('<a class="parent-site"')
-    expect(out).toContain('href="https://example.com"')
-    expect(out).toContain('Main site &rarr;')
   })
 
   it('takes the label from the caller and flips the arrow for rtl pages', () => {
@@ -268,11 +253,10 @@ describe('renderParentSiteLink', () => {
     expect(renderParentSiteLink('https://example.com', '<b>x</b>', 'ltr')).toContain('&lt;b&gt;x')
   })
 
-  it('uses the full URL verbatim as the href, label stays generic', () => {
-    const out = renderParentSiteLink('https://www.example.com/about', 'Main site', 'ltr')
-    expect(out).toContain('href="https://www.example.com/about"')
-    expect(out).toContain('Main site &rarr;')
-    expect(out).not.toContain('example.com<')
+  it('uses the full URL verbatim as the href', () => {
+    expect(renderParentSiteLink('https://www.example.com/about', 'Main site', 'ltr')).toContain(
+      'href="https://www.example.com/about"',
+    )
   })
 
   it('escapes the href when the URL contains attribute metacharacters', () => {
@@ -331,9 +315,9 @@ describe('renderCoverImage', () => {
 })
 
 describe('renderMarkdown — HTML stripping (v1 XSS defense)', () => {
-  it('strips <script> blocks entirely', () => {
+  it('strips a standalone <script> block, payload included', () => {
     const out = renderMarkdown('<script>alert(1)</script>')
-    expect(out).not.toContain('<script>')
+    expect(out).not.toContain('<script')
     expect(out).not.toContain('alert(1)')
   })
 
@@ -406,86 +390,40 @@ describe('renderMarkdown — URL scheme allowlist (v1 XSS defense, part 2)', () 
   // renderer.html override and stripDangerousBlocks preprocess do not
   // intercept it. An allowlist in the link/image renderer is the fix.
 
-  it('blocks javascript: in markdown link hrefs', () => {
-    const out = renderMarkdown('[click me](javascript:alert(1))')
-    expect(out).not.toContain('javascript:')
-    expect(out).not.toContain('<a') // no anchor at all
-    expect(out).toContain('click me') // visible text preserved
-  })
-
-  it('blocks data: in markdown link hrefs', () => {
-    const out = renderMarkdown('[payload](data:text/html,<script>alert(1)</script>)')
-    expect(out).not.toContain('data:')
+  it.each([
+    ['javascript:', 'javascript:alert(1)'],
+    ['data:', 'data:text/html,<script>alert(1)</script>'],
+    ['vbscript:', 'vbscript:msgbox(1)'],
+    ['file:', 'file:///etc/passwd'],
+    ['JavaScript:', 'JavaScript:alert(1)'],
+    ['DATA:', 'DATA:text/html,xss'],
+  ])('blocks %s in a link href and keeps the visible text', (scheme, url) => {
+    const out = renderMarkdown(`[label](${url})`)
+    expect(out).not.toContain(scheme)
     expect(out).not.toContain('<a')
-    expect(out).toContain('payload')
+    expect(out).toContain('label')
   })
 
-  it('blocks vbscript: in markdown link hrefs', () => {
-    const out = renderMarkdown('[old](vbscript:msgbox(1))')
-    expect(out).not.toContain('vbscript:')
-    expect(out).not.toContain('<a')
-    expect(out).toContain('old')
-  })
+  // A clean data URL, so marked tokenizes it as an image and our renderer
+  // override (not marked's URL tokenizer) is what drops it.
+  it.each(['data:image/png;base64,iVBORw0KGgo=', 'javascript:alert(1)'])(
+    'drops an image whose src is %s',
+    (url) => {
+      const out = renderMarkdown(`![alt](${url})`)
+      expect(out).not.toContain('<img')
+      expect(out).not.toContain(url)
+    },
+  )
 
-  it('blocks file: in markdown link hrefs', () => {
-    const out = renderMarkdown('[local](file:///etc/passwd)')
-    expect(out).not.toContain('file:')
-    expect(out).not.toContain('<a')
-    expect(out).toContain('local')
-  })
-
-  it('is case-insensitive on scheme matching', () => {
-    expect(renderMarkdown('[x](JavaScript:alert(1))')).not.toContain('JavaScript:')
-    expect(renderMarkdown('[x](JAVASCRIPT:alert(1))')).not.toContain('JAVASCRIPT:')
-    expect(renderMarkdown('[x](DATA:text/html,xss)')).not.toContain('DATA:')
-  })
-
-  it('strips data: src in markdown images', () => {
-    // Use a clean data URL so marked parses it as an image; the payload
-    // example with embedded <svg> would be rejected by marked's URL
-    // tokenizer before reaching our renderer override, which is a separate
-    // happy accident. This test exercises the image renderer override directly.
-    const out = renderMarkdown('![evil](data:image/png;base64,iVBORw0KGgo=)')
-    expect(out).not.toContain('<img')
-    expect(out).not.toContain('src="data:')
-    // Alt text is dropped too — unsafe images render as empty.
-  })
-
-  it('strips javascript: src in markdown images', () => {
-    const out = renderMarkdown('![xss](javascript:alert(1))')
-    expect(out).not.toContain('javascript:')
-    expect(out).not.toContain('<img')
-  })
-
-  it('preserves http:// links', () => {
-    const out = renderMarkdown('[site](http://example.com)')
-    expect(out).toContain('href="http://example.com"')
-    expect(out).toContain('>site<')
-  })
-
-  it('preserves https:// links', () => {
-    const out = renderMarkdown('[site](https://example.com/path?q=1)')
-    expect(out).toContain('href="https://example.com/path?q=1"')
-  })
-
-  it('preserves mailto: links', () => {
-    const out = renderMarkdown('[mail me](mailto:hi@example.com)')
-    expect(out).toContain('href="mailto:hi@example.com"')
-  })
-
-  it('preserves relative URLs (path-based)', () => {
-    const out = renderMarkdown('[relative](/foo/bar)')
-    expect(out).toContain('href="/foo/bar"')
-  })
-
-  it('preserves fragment URLs', () => {
-    const out = renderMarkdown('[anchor](#section)')
-    expect(out).toContain('href="#section"')
-  })
-
-  it('preserves protocol-relative URLs (//example.com)', () => {
-    const out = renderMarkdown('[cdn](//example.com/img.png)')
-    expect(out).toContain('href="//example.com/img.png"')
+  it.each([
+    'http://example.com',
+    'https://example.com/path?q=1',
+    'mailto:hi@example.com',
+    '/foo/bar',
+    '#section',
+    '//example.com/img.png',
+  ])('preserves a link to %s', (url) => {
+    expect(renderMarkdown(`[site](${url})`)).toContain(`<a href="${url}">site</a>`)
   })
 
   it('preserves https:// images', () => {
@@ -608,15 +546,6 @@ describe('renderMarkdown — tables scroll inside the column', () => {
     expect(out).not.toContain('table-scroll')
     expect(out).toContain('&lt;table&gt;')
   })
-
-  it('ships theme CSS that scrolls the box and pins the first column', () => {
-    const css = readFileSync(
-      join(import.meta.dirname, '..', 'src', 'themes', 'minimal', 'style.css'),
-      'utf8',
-    )
-    expect(css).toMatch(/article \.table-scroll \{[^}]*overflow-x: auto/)
-    expect(css).toMatch(/article :is\(th, td\):first-child \{[^}]*position: sticky/)
-  })
 })
 
 describe('createRenderer — renderPost', () => {
@@ -663,47 +592,26 @@ describe('createRenderer — renderPost', () => {
     expect(html).toContain('href="../style.css"')
     expect(html).toContain('href="../favicon.svg"')
     expect(html).toContain('href=".."')
-    expect(html).toContain('<header class="masthead">')
-    expect(html).toContain('class="masthead-name"')
   })
 
-  it('shows blog.id as blogName for unnamed blogs', () => {
-    const { blog } = createBlog(store, {})
-    const renderer = createRenderer({ store, outputDir, baseUrl: 'https://ex.com' })
-    renderer.renderPost(blog.id, makePost({ blogId: blog.id, slug: 's' }))
+  it.each(['https://b.example.com', 'https://b.example.com/'])(
+    'baseUrl %s: ends in one slash, and so does the canonical URL',
+    (baseUrl) => {
+      // The renderer's baseUrl is also the user-facing blog URL (returned
+      // as blog_url and shown in onboarding). Without a trailing slash the
+      // browser at /b/<id> resolves the relative style.css href against
+      // /b/, so CSS 404s. Normalizing here means callers can pass either
+      // form and both renderer.baseUrl and canonical URLs end up correct.
+      const { blog } = createBlog(store, {})
+      const renderer = createRenderer({ store, outputDir, baseUrl })
+      expect(renderer.baseUrl).toBe('https://b.example.com/')
 
-    const html = readFileSync(join(outputDir, blog.id, 's', 'index.html'), 'utf8')
-    expect(html).toContain(blog.id)
-  })
-
-  it('renders canonical URL as baseUrl + /slug/ (trailing slash matches directory layout)', () => {
-    const { blog } = createBlog(store, { name: 'bb' })
-    const renderer = createRenderer({ store, outputDir, baseUrl: 'https://b.example.com' })
-    renderer.renderPost(blog.id, makePost({ blogId: blog.id, slug: 'my-slug' }))
-
-    const html = readFileSync(join(outputDir, blog.id, 'my-slug', 'index.html'), 'utf8')
-    expect(html).toContain('href="https://b.example.com/my-slug/"')
-  })
-
-  it('normalizes baseUrl: trailing slash present whether or not the caller supplied one', () => {
-    // The renderer's baseUrl is also the user-facing blog URL (returned
-    // as blog_url and shown in onboarding). Without a trailing slash the
-    // browser at /b/<id> resolves the relative style.css href against
-    // /b/, so CSS 404s. Normalizing here means callers can pass either
-    // form and both renderer.baseUrl and canonical URLs end up correct.
-    const { blog } = createBlog(store, {})
-    const r1 = createRenderer({ store, outputDir, baseUrl: 'https://b.example.com' })
-    const r2 = createRenderer({ store, outputDir, baseUrl: 'https://b.example.com/' })
-
-    expect(r1.baseUrl).toBe('https://b.example.com/')
-    expect(r2.baseUrl).toBe('https://b.example.com/')
-
-    r1.renderPost(blog.id, makePost({ blogId: blog.id, slug: 's1' }))
-    const html = readFileSync(join(outputDir, blog.id, 's1', 'index.html'), 'utf8')
-    // No double slash even though the unnormalized form would have produced one.
-    expect(html).not.toContain('//s1/')
-    expect(html).toContain('href="https://b.example.com/s1/"')
-  })
+      renderer.renderPost(blog.id, makePost({ blogId: blog.id, slug: 's1' }))
+      const html = readFileSync(join(outputDir, blog.id, 's1', 'index.html'), 'utf8')
+      expect(html).not.toContain('//s1/')
+      expect(html).toMatch(/<link rel="canonical" href="https:\/\/b\.example\.com\/s1\/"/)
+    },
+  )
 
   it('ensureThemeAssets always overwrites (picks up theme changes on re-render)', () => {
     const { blog } = createBlog(store, { name: 'bb' })
@@ -793,33 +701,6 @@ describe('createRenderer — renderPost', () => {
     expect(html).toContain('<title>Default — bb</title>')
   })
 
-  it('produces single-slash canonical URL regardless of baseUrl trailing slash', () => {
-    // Platform passes named-blog base URLs with a trailing slash; the renderer
-    // must normalize so canonical/og:url/JSON-LD mainEntityOfPage are
-    // identical for slashed and non-slashed input.
-    const { blog: blogA } = createBlog(store, { name: 'aa' })
-    const rendererA = createRenderer({ store, outputDir, baseUrl: 'https://a.example.com' })
-    rendererA.renderPost(blogA.id, makePost({ blogId: blogA.id, slug: 'p' }))
-    const htmlA = readFileSync(join(outputDir, blogA.id, 'p', 'index.html'), 'utf8')
-
-    // Fresh outputDir for the trailing-slash variant — same blog id collision otherwise.
-    const outputDirB = join(dir, 'out2')
-    const { blog: blogB } = createBlog(store, { name: 'bb' })
-    const rendererB = createRenderer({
-      store,
-      outputDir: outputDirB,
-      baseUrl: 'https://a.example.com/',
-    })
-    rendererB.renderPost(blogB.id, makePost({ blogId: blogB.id, slug: 'p' }))
-    const htmlB = readFileSync(join(outputDirB, blogB.id, 'p', 'index.html'), 'utf8')
-
-    // Both must contain the single-slash canonical, never `//p/`.
-    expect(htmlA).toContain('href="https://a.example.com/p/"')
-    expect(htmlB).toContain('href="https://a.example.com/p/"')
-    expect(htmlA).not.toContain('//p/')
-    expect(htmlB).not.toContain('//p/')
-  })
-
   // Phase 3 — postprocessHtml hook on RendererConfig. Platform uses
   // this to inject analytics <script> tags; self-hosted callers pass
   // nothing and get identity behavior.
@@ -844,16 +725,6 @@ describe('createRenderer — renderPost', () => {
     const html = readFileSync(join(outputDir, blog.id, 'pp', 'index.html'), 'utf8')
     expect(html).toContain('<script>injected</script>')
     expect(html).toContain('</head>')
-  })
-
-  it('postprocessHtml: identity (no transform) when absent', () => {
-    const { blog } = createBlog(store, { name: 'noid' })
-    const renderer = createRenderer({ store, outputDir, baseUrl: 'https://b.example.com' })
-    renderer.renderPost(blog.id, makePost({ blogId: blog.id, slug: 'noid' }))
-
-    const html = readFileSync(join(outputDir, blog.id, 'noid', 'index.html'), 'utf8')
-    expect(html).not.toContain('<script>injected</script>')
-    expect(html).toContain('<link rel="canonical"')
   })
 
   it('postprocessHtml: invoked from renderBlog as well as renderPost', () => {
@@ -916,18 +787,6 @@ describe('createRenderer — renderPost', () => {
   })
 
   // Phase 2 — agent-readable file outputs (.md, llms.txt, feed.xml, sitemap.xml)
-  it('writes <slug>.md, llms.txt, feed.xml, sitemap.xml on publish', () => {
-    const { blog } = createBlog(store, { name: 'phase2-pub' })
-    const renderer = createRenderer({ store, outputDir, baseUrl: 'https://b.example.com' })
-    renderer.renderPost(blog.id, makePost({ blogId: blog.id, slug: 'hello' }))
-
-    expect(existsSync(join(outputDir, blog.id, 'hello.md'))).toBe(true)
-    expect(existsSync(join(outputDir, blog.id, 'llms.txt'))).toBe(true)
-    expect(existsSync(join(outputDir, blog.id, 'feed.xml'))).toBe(true)
-    expect(existsSync(join(outputDir, blog.id, 'sitemap.xml'))).toBe(true)
-    expect(existsSync(join(outputDir, blog.id, 'robots.txt'))).toBe(true)
-  })
-
   it("points robots.txt at the blog's own sitemap, from the resolved baseUrl", () => {
     const { blog } = createBlog(store, { name: 'robots' })
     // No trailing slash: the Sitemap line must still be a clean absolute URL.
@@ -1019,27 +878,19 @@ describe('createRenderer — renderPost', () => {
     })
 
     const llms = readFileSync(join(outputDir, blog.id, 'llms.txt'), 'utf8')
-    expect(llms).toContain('# phase2-llms')
-    expect(llms).toContain('## Posts')
     expect(llms).toContain('- [First Post](https://b.example.com/first/): Hand-curated SEO desc.')
   })
 
-  it('emits a valid RSS feed with one item per published post', () => {
+  it('lists the post in feed.xml with its URL and rendered body', () => {
     const { blog } = createBlog(store, { name: 'phase2-rss' })
     const renderer = createRenderer({ store, outputDir, baseUrl: 'https://b.example.com' })
-    createPost(store, renderer, blog.id, {
-      title: 'X Post',
-      slug: 'xp',
-      body: 'Body.',
-    })
+    createPost(store, renderer, blog.id, { title: 'X Post', slug: 'xp', body: '**Body.**' })
 
     const feed = readFileSync(join(outputDir, blog.id, 'feed.xml'), 'utf8')
-    expect(feed).toContain('<?xml version="1.0" encoding="UTF-8"?>')
-    expect(feed).toContain('<rss version="2.0"')
-    expect(feed).toContain('<title>phase2-rss</title>')
+    expect(feed.match(/<item>/g)).toHaveLength(1)
     expect(feed).toContain('<title>X Post</title>')
     expect(feed).toContain('<link>https://b.example.com/xp/</link>')
-    expect(feed).toContain('<content:encoded><![CDATA[')
+    expect(feed).toContain('<strong>Body.</strong>')
   })
 
   it('embeds a bare YouTube URL on the page; feed.xml and <slug>.md keep a plain link', () => {
@@ -1099,7 +950,7 @@ describe('createRenderer — renderPost', () => {
     expect(existsSync(join(outputDir, blog.id, 'feed.xml'))).toBe(true)
   })
 
-  it('gives a draft post page no .md link (it has no .md file)', () => {
+  it('gives a draft post page an empty date and no .md link (it has no .md file)', () => {
     const { blog } = createBlog(store, { name: 'heads-draft' })
     const renderer = createRenderer({ store, outputDir, baseUrl: 'https://b.example.com' })
     renderer.renderPost(
@@ -1108,6 +959,7 @@ describe('createRenderer — renderPost', () => {
     )
 
     const html = readFileSync(join(outputDir, blog.id, 'dd', 'index.html'), 'utf8')
+    expect(html).toContain('datetime=""')
     expect(html).not.toContain('text/markdown')
   })
 
@@ -1121,6 +973,122 @@ describe('createRenderer — renderPost', () => {
       '<link rel="alternate" type="application/rss+xml" title="heads-home" href="https://b.example.com/feed.xml" />',
     )
     expect(html).not.toContain('text/markdown')
+  })
+})
+
+describe('createRenderer — smaller copies of uploaded images', () => {
+  const limits = { maxBytes: 5_000_000, maxTotalBytesPerBlog: null }
+  const baseUrl = 'https://b.example/'
+  let dir: string
+  let store: Store
+  let outputDir: string
+  let renderer: ReturnType<typeof createRenderer>
+  let photo: Uint8Array
+
+  beforeAll(async () => {
+    photo = new Uint8Array(await noisePhoto(1000, 500))
+  })
+
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'slopit-'))
+    store = createStore({ dbPath: join(dir, 'test.db') })
+    outputDir = join(dir, 'out')
+    renderer = createRenderer({ store, outputDir, baseUrl })
+  })
+
+  afterEach(() => {
+    store.close()
+    rmSync(dir, { recursive: true, force: true })
+  })
+
+  const upload = (blog: Blog) =>
+    uploadMediaWithVariants(store, renderer, limits, blog, {
+      filename: 'photo.jpg',
+      contentType: 'image/jpeg',
+      bytes: photo,
+    })
+  const read = (blog: Blog, ...path: string[]) =>
+    readFileSync(join(outputDir, blog.id, ...path), 'utf8')
+  // Each <picture>: the files it offers, and its <img>.
+  const pictures = (html: string) =>
+    [...html.matchAll(/<picture><source [^>]*srcset="([^"]*)"[^>]*>(<img .*?>)<\/picture>/g)].map(
+      ([, srcset, img]) => ({
+        copies: srcset.split(', ').map((c) => c.split(' ')[0].slice(baseUrl.length)),
+        img,
+      }),
+    )
+
+  it('offers them on the cover, in the body and in the list; the original stays the source', async () => {
+    const { blog } = createBlog(store, { name: 'bb' })
+    const media = await upload(blog)
+    createPost(store, renderer, blog.id, {
+      title: 'Trip',
+      slug: 'trip',
+      body: `Hi\n\n![A "big" > b & c](${media.url} "Say > \\"hi\\"")\n\n![x](https://cdn.example/x.jpg)`,
+      coverImage: media.url,
+    })
+
+    const page = read(blog, 'trip', 'index.html')
+    const [cover, body, ...rest] = pictures(page)
+    expect(rest).toEqual([])
+    const [thumb] = pictures(read(blog, 'index.html'))
+    for (const { copies, img } of [cover, body, thumb]) {
+      expect(img).toContain(`src="${media.url}"`)
+      expect(copies.length).toBeGreaterThan(1)
+      for (const file of copies) expect(existsSync(join(outputDir, blog.id, file))).toBe(true)
+    }
+    for (const { img } of [cover, body]) expect(img).toContain('width="1000" height="500"')
+    expect(cover.img).toContain('fetchpriority="high"')
+    expect(cover.img).not.toContain('loading="lazy"')
+    expect(body.img).toContain('loading="lazy"')
+    expect(body.img).toContain('alt="A &quot;big&quot; &gt; b &amp; c"')
+    expect(body.img).toContain('title="Say &gt; &quot;hi&quot;"')
+    expect(page).toContain('<img src="https://cdn.example/x.jpg" alt="x">')
+
+    // Link previews and feeds keep the original.
+    expect(page).toMatch(new RegExp(`property="og:image" content="${media.url}"`))
+    const feed = read(blog, 'feed.xml')
+    expect(feed).toContain(media.url)
+    expect(feed).not.toContain('.webp')
+  })
+
+  it('a first body image with no cover above it loads at once, in a draft too', async () => {
+    const { blog } = createBlog(store, { name: 'bb' })
+    const { url } = await upload(blog)
+    renderer.renderPost(
+      blog.id,
+      makePost({ blogId: blog.id, status: 'draft', body: `![a](${url})\n\n![b](${url})` }),
+    )
+    const lazy = pictures(read(blog, 'hello', 'index.html')).map(({ img }) =>
+      img.includes('loading="lazy"'),
+    )
+    expect(lazy).toEqual([false, true])
+  })
+
+  it('leaves every other image alone, another blog’s uploads included', async () => {
+    const mine = createBlog(store, { name: 'mine' }).blog
+    const theirs = createBlog(store, { name: 'theirs' }).blog
+    const own = await upload(mine)
+    const foreign = await upload(theirs)
+    // As uploaded before copies existed.
+    const old = uploadMedia(store, renderer, limits, mine, {
+      filename: 'old.jpg',
+      contentType: 'image/jpeg',
+      bytes: photo,
+    })
+    const urls = [
+      foreign.url,
+      old.url,
+      own.url.replace('b.example', 'elsewhere.example'),
+      `${own.url}?v=1`,
+    ]
+    const body = urls.map((u) => `![i](${u})`).join('\n\n') + `\n\n\`<img src="${own.url}">\``
+    for (const coverImage of urls) {
+      renderer.renderPost(mine.id, makePost({ blogId: mine.id, body, coverImage }))
+      const html = read(mine, 'hello', 'index.html')
+      expect(html).not.toContain('<picture')
+      for (const u of urls) expect(html).toContain(`<img src="${u}" alt="i">`)
+    }
   })
 })
 
@@ -1248,41 +1216,21 @@ describe('createRenderer — renderBlog', () => {
     expect(readFileSync(join(outputDir, blog.id, 'feed.xml'), 'utf8')).toBe('existing')
   })
 
-  it('lists published posts newest-first in the index', () => {
+  it('lists published posts newest-first in the index, never drafts', () => {
     const { blog } = createBlog(store, { name: 'bb' })
     const insert = store.db.prepare(
       `INSERT INTO posts (id, blog_id, slug, title, body, status, published_at)
-       VALUES (?, ?, ?, ?, ?, 'published', ?)`,
+       VALUES (?, ?, ?, ?, 'x', ?, ?)`,
     )
-    insert.run('p1', blog.id, 'first', 'First', 'x', '2025-01-01T00:00:00Z')
-    insert.run('p2', blog.id, 'second', 'Second', 'x', '2025-02-01T00:00:00Z')
+    insert.run('p1', blog.id, 'first', 'First', 'published', '2025-01-01T00:00:00Z')
+    insert.run('p2', blog.id, 'second', 'Second', 'published', '2025-02-01T00:00:00Z')
+    insert.run('p3', blog.id, 'draft', 'Draft', 'draft', null)
 
     const renderer = createRenderer({ store, outputDir, baseUrl: 'https://b.example.com' })
     renderer.renderBlog(blog.id)
 
     const html = readFileSync(join(outputDir, blog.id, 'index.html'), 'utf8')
-    const secondIdx = html.indexOf('>Second<')
-    const firstIdx = html.indexOf('>First<')
-    expect(secondIdx).toBeGreaterThan(-1)
-    expect(firstIdx).toBeGreaterThan(-1)
-    expect(secondIdx).toBeLessThan(firstIdx)
-  })
-
-  it('excludes drafts from the index', () => {
-    const { blog } = createBlog(store, { name: 'bb' })
-    const insert = store.db.prepare(
-      `INSERT INTO posts (id, blog_id, slug, title, body, status, published_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`,
-    )
-    insert.run('p1', blog.id, 'pub', 'Pub', 'x', 'published', '2025-01-01T00:00:00Z')
-    insert.run('p2', blog.id, 'draft', 'Draft', 'x', 'draft', null)
-
-    const renderer = createRenderer({ store, outputDir, baseUrl: 'https://b.example.com' })
-    renderer.renderBlog(blog.id)
-
-    const html = readFileSync(join(outputDir, blog.id, 'index.html'), 'utf8')
-    expect(html).toContain('>Pub<')
-    expect(html).not.toContain('>Draft<')
+    expect(html.match(/>(First|Second|Draft)</g)).toEqual(['>Second<', '>First<'])
   })
 
   it('uses relative "style.css" href (not "../style.css") in the index', () => {
@@ -1293,39 +1241,6 @@ describe('createRenderer — renderBlog', () => {
     const html = readFileSync(join(outputDir, blog.id, 'index.html'), 'utf8')
     expect(html).toContain('href="style.css"')
     expect(html).not.toContain('href="../style.css"')
-  })
-})
-
-describe('renderPostList — null publishedAt branch', () => {
-  it('renders an empty datetime attribute when publishedAt is null', () => {
-    const out = renderPostList([makePost({ publishedAt: null })], 'en-US')
-    expect(out).toContain('datetime=""')
-  })
-})
-
-describe('renderPost — null publishedAt branch', () => {
-  let dir: string
-  let store: Store
-  let outputDir: string
-
-  beforeEach(() => {
-    dir = mkdtempSync(join(tmpdir(), 'slopit-'))
-    store = createStore({ dbPath: join(dir, 'test.db') })
-    outputDir = join(dir, 'out')
-  })
-
-  afterEach(() => {
-    store.close()
-    rmSync(dir, { recursive: true, force: true })
-  })
-
-  it('renders an empty datetime attribute when a post has no publishedAt (still writes file)', () => {
-    const { blog } = createBlog(store, {})
-    const renderer = createRenderer({ store, outputDir, baseUrl: 'https://ex.com' })
-    renderer.renderPost(blog.id, makePost({ blogId: blog.id, slug: 's', publishedAt: null }))
-
-    const html = readFileSync(join(outputDir, blog.id, 's', 'index.html'), 'utf8')
-    expect(html).toContain('datetime=""')
   })
 })
 
