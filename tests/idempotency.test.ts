@@ -44,16 +44,10 @@ describe('idempotencyMiddleware', () => {
 
   it('no Idempotency-Key → handler runs every time', async () => {
     const app = makeApp()
-    await app.request('/signup', {
-      method: 'POST',
-      body: '{"a":1}',
-      headers: { 'Content-Type': 'application/json' },
-    })
-    await app.request('/signup', {
-      method: 'POST',
-      body: '{"a":1}',
-      headers: { 'Content-Type': 'application/json' },
-    })
+    // Authenticated, so the missing key is the only reason to skip.
+    const headers = { 'Content-Type': 'application/json', 'X-Test-Key-Hash': 'h1' }
+    await app.request('/signup', { method: 'POST', body: '{"a":1}', headers })
+    await app.request('/signup', { method: 'POST', body: '{"a":1}', headers })
     expect(callCount).toBe(2)
   })
 
@@ -137,25 +131,26 @@ describe('idempotencyMiddleware', () => {
     expect(callCount).toBe(2)
   })
 
-  it('does not record non-2xx responses', async () => {
-    const app = new Hono<{ Variables: { apiKeyHash: string } }>()
-    app.use('*', async (c, next) => {
-      c.set('apiKeyHash', '')
-      await next()
+  it('does not record a failure: the same request can retry, and its success is replayed', async () => {
+    const app = makeApp()
+    app.post('/flaky', (c) => {
+      callCount++
+      return callCount === 1 ? c.json({ error: 'busy' }, 503) : c.json({ n: callCount })
     })
-    app.use('*', idempotencyMiddleware({ store }))
-    app.post('/fail', () => {
-      throw new Error('boom')
-    })
-    const headers = { 'Content-Type': 'application/json', 'Idempotency-Key': 'kfail' }
-    try {
-      await app.request('/fail', { method: 'POST', body: '{}', headers })
-    } catch {
-      /* ok */
+    const headers = {
+      'Content-Type': 'application/json',
+      'Idempotency-Key': 'kfail',
+      'X-Test-Key-Hash': 'h1',
     }
-    // Table should be empty for this key
-    const rows = store.db.prepare('SELECT 1 FROM idempotency_keys WHERE key = ?').all('kfail')
-    expect(rows).toHaveLength(0)
+    const send = () => app.request('/flaky', { method: 'POST', body: '{}', headers })
+
+    expect((await send()).status).toBe(503)
+    for (const attempt of ['retry', 'replay']) {
+      const res = await send()
+      expect(res.status, attempt).toBe(200)
+      expect(await res.json(), attempt).toEqual({ n: 2 })
+    }
+    expect(callCount).toBe(2)
   })
 
   // The first request is held in its handler until one with another key,
