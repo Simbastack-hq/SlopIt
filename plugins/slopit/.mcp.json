@@ -3,7 +3,9 @@
     "slopit": {
       "type": "http",
       "url": "https://slopit.io/mcp",
-      "headersHelper": "sh \"${CLAUDE_PLUGIN_ROOT}/scripts/slopit-headers.sh\""
+      "headers": {
+        "Authorization": "Bearer ${user_config.api_key}"
+      }
     }
   }
 }
