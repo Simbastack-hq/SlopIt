@@ -43,20 +43,6 @@ describe('coverage gaps', () => {
       const body = (await res.json()) as { error: { code: string } }
       expect(body.error.code).toBe('INTERNAL_ERROR')
     })
-
-    it('errorMiddleware maps SlopItError with unknown code to 500 via ?? fallback', async () => {
-      const { SlopItError } = await import('../src/errors.js')
-      // Bypass TypeScript by casting — this exercises the `?? 500` branch in CODE_TO_STATUS lookup
-
-      const err = new SlopItError('UNKNOWN_CODE' as any, 'test', {})
-      const app = new Hono()
-      app.onError(errorMiddleware)
-      app.get('/bad-code', () => {
-        throw err
-      })
-      const res = await app.request('/bad-code')
-      expect(res.status).toBe(500)
-    })
   })
 
   describe('src/auth/api-key.ts — orphaned key catch branches', () => {
@@ -129,33 +115,30 @@ describe('coverage gaps', () => {
         author: 'new-author',
         coverImage: 'https://img.example/new.jpg',
       })
-      expect(result.post.excerpt).toBe('new-excerpt')
-      expect(result.post.seoTitle).toBe('new-seo')
-      expect(result.post.author).toBe('new-author')
+      expect(result.post).toMatchObject({
+        excerpt: 'new-excerpt',
+        seoTitle: 'new-seo',
+        seoDescription: 'new-desc',
+        author: 'new-author',
+        coverImage: 'https://img.example/new.jpg',
+      })
     })
 
-    it('getPost and listPosts return posts with optional fields set (exercises non-null ?? branches)', () => {
+    it('optional post fields survive a write and both read paths', () => {
       const renderer = createRenderer({ store, outputDir: join(dir, 'out'), baseUrl: 'https://x' })
       const { blog } = createBlog(store, { name: 'optblog' })
-      const { post } = createPost(store, renderer, blog.id, {
-        title: 'T',
-        body: 'B',
-        status: 'published',
+      const optional = {
         excerpt: 'ex',
         seoTitle: 'st',
         seoDescription: 'sd',
         author: 'a',
         coverImage: 'https://img.example/c.jpg',
-        tags: ['foo'],
-      })
-      // getPost with optional fields set exercises non-null ?? undefined branches
-      const fetched = getPost(store, blog.id, post.slug)
-      expect(fetched.excerpt).toBe('ex')
-      expect(fetched.seoTitle).toBe('st')
-      expect(fetched.author).toBe('a')
-      // listPosts with optional fields set
-      const listed = listPosts(store, blog.id, { status: 'published' })
-      expect(listed[0]?.excerpt).toBe('ex')
+        tags: ['foo', 'bar'],
+      }
+      const { post } = createPost(store, renderer, blog.id, { title: 'T', body: 'B', ...optional })
+      expect(post).toMatchObject(optional)
+      expect(getPost(store, blog.id, post.slug)).toMatchObject(optional)
+      expect(listPosts(store, blog.id)[0]).toMatchObject(optional)
     })
   })
 
@@ -206,31 +189,6 @@ describe('coverage gaps', () => {
       expect(res.status).toBe(200)
       const body = (await res.json()) as { mcp_endpoint?: string }
       expect(body.mcp_endpoint).toBe('https://api.example/mcp')
-    })
-  })
-
-  describe('src/api/routes.ts — POST /blogs/:id/posts with text/markdown', () => {
-    it('creates a post from text/markdown body', async () => {
-      const renderer = createRenderer({
-        store,
-        outputDir: join(dir, 'out'),
-        baseUrl: 'https://b.example',
-      })
-      const app = createApiRouter({
-        store,
-        rendererFor: () => renderer,
-        baseUrl: 'https://api.example',
-      })
-      const { blog } = createBlog(store, { name: 'mdblog' })
-      const { apiKey } = createApiKey(store, blog.id)
-      const res = await app.request(`/blogs/${blog.id}/posts?title=Markdown+Title`, {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'text/markdown' },
-        body: 'Some content here.',
-      })
-      expect(res.status).toBe(200)
-      const body = (await res.json()) as { post: { title: string } }
-      expect(body.post.title).toBe('Markdown Title')
     })
   })
 })

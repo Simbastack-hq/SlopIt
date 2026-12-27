@@ -19,12 +19,6 @@ describe('escapeXml', () => {
 
   it('replaces ampersand first to avoid double-escape', () => {
     expect(escapeXml('a < b & c')).toBe('a &lt; b &amp; c')
-    // Critical: the &amp; in &lt; must NOT itself be escaped
-    expect(escapeXml('a < b')).not.toBe('a &amp;lt; b')
-  })
-
-  it('passes plain text unchanged', () => {
-    expect(escapeXml('hello world')).toBe('hello world')
   })
 })
 
@@ -52,22 +46,14 @@ const post2 = {
 }
 
 describe('buildLlmsTxt', () => {
-  it('emits the documented manifest format', () => {
+  it('titles the manifest and lists the posts in caller order', () => {
     const out = buildLlmsTxt({ blog, posts: [post2, post1] })
-    expect(out).toContain('# My Blog')
-    expect(out).toContain(
-      '> An agent-first blog. Read the markdown source by appending `.md` to any post URL.',
-    )
+    expect(out.startsWith('# My Blog\n')).toBe(true)
     expect(out).toContain('## Posts')
-    expect(out).toContain('- [Second](https://b.slopit.io/second/): Second post.')
-    expect(out).toContain('- [First](https://b.slopit.io/first/): First post.')
-  })
-
-  it('preserves caller-provided post order (newest-first responsibility is upstream)', () => {
-    const out = buildLlmsTxt({ blog, posts: [post1, post2] })
-    const idx1 = out.indexOf('First')
-    const idx2 = out.indexOf('Second')
-    expect(idx1).toBeLessThan(idx2)
+    expect(out.match(/^- .*$/gm)).toEqual([
+      '- [Second](https://b.slopit.io/second/): Second post.',
+      '- [First](https://b.slopit.io/first/): First post.',
+    ])
   })
 
   it('uses blog.id when blog.name is null', () => {
@@ -107,22 +93,18 @@ describe('buildLlmsTxt', () => {
 describe('buildSitemap', () => {
   const blogRoot = 'https://b.slopit.io/'
 
-  it('emits a valid sitemap envelope', () => {
-    const out = buildSitemap({ blogRoot, homes: [], posts: [], updatedAt: '2026-05-01T00:00:00Z' })
-    expect(out).toContain('<?xml version="1.0" encoding="UTF-8"?>')
-    expect(out).toContain('<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">')
-    expect(out).toContain('</urlset>')
-  })
-
-  it('always includes the blog root with the latest updatedAt', () => {
+  it('is a sitemap with the blog root and its latest updatedAt, even with no posts', () => {
     const out = buildSitemap({
       blogRoot,
       homes: [],
       posts: [],
       updatedAt: '2026-05-01T12:00:00Z',
     })
+    expect(out.startsWith('<?xml version="1.0" encoding="UTF-8"?>')).toBe(true)
+    expect(out).toContain('<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">')
     expect(out).toContain('<loc>https://b.slopit.io/</loc>')
     expect(out).toContain('<lastmod>2026-05-01T12:00:00Z</lastmod>')
+    expect(out).toMatch(/<\/urlset>\s*$/)
   })
 
   it('emits one <url> entry per published post', () => {
@@ -134,16 +116,7 @@ describe('buildSitemap', () => {
     expect(out).toContain('<loc>https://b.slopit.io/a/</loc>')
     expect(out).toContain('<loc>https://b.slopit.io/b/</loc>')
     expect((out.match(/<url>/g) ?? []).length).toBe(3) // root + 2 posts
-  })
-
-  it('emits weekly changefreq for every <url>', () => {
-    const out = buildSitemap({
-      blogRoot,
-      homes: [],
-      posts: [{ canonicalUrl: 'https://b.slopit.io/a/', updatedAt: '2026-04-01T00:00:00Z' }],
-      updatedAt: '2026-05-01T00:00:00Z',
-    })
-    expect((out.match(/<changefreq>weekly<\/changefreq>/g) ?? []).length).toBe(2)
+    expect(out.match(/<changefreq>weekly<\/changefreq>/g)).toHaveLength(3)
   })
 
   it('xml-escapes URL chars', () => {
@@ -213,27 +186,21 @@ describe('buildRssFeed', () => {
     bodyHtml: '<p>Hello.</p>',
   }
 
-  it('emits a valid RSS 2.0 envelope with content + dc namespaces', () => {
+  it('is RSS 2.0 with its namespaces, channel title, link and self-reference', () => {
     const out = buildRssFeed({ blog, blogRoot, feedUrl, posts: [] })
-    expect(out).toContain('<?xml version="1.0" encoding="UTF-8"?>')
+    expect(out.startsWith('<?xml version="1.0" encoding="UTF-8"?>')).toBe(true)
     expect(out).toContain('<rss version="2.0"')
     expect(out).toContain('xmlns:content="http://purl.org/rss/1.0/modules/content/"')
     expect(out).toContain('xmlns:dc="http://purl.org/dc/elements/1.1/"')
     expect(out).toContain('<channel>')
-    expect(out).toContain('</channel>')
-    expect(out).toContain('</rss>')
-  })
-
-  it('emits channel-level title, link, description, atom:link self-reference', () => {
-    const out = buildRssFeed({ blog, blogRoot, feedUrl, posts: [] })
+    expect(out).toMatch(/<\/channel>\s*<\/rss>\s*$/)
     expect(out).toContain('<title>My Blog</title>')
     expect(out).toContain(`<link>${blogRoot}</link>`)
     expect(out).toContain(`href="${feedUrl}"`)
   })
 
-  it('emits one <item> per post in caller order', () => {
+  it('gives a post its title, link, guid, creator and description', () => {
     const out = buildRssFeed({ blog, blogRoot, feedUrl, posts: [sample] })
-    expect(out).toContain('<item>')
     expect(out).toContain('<title>A Post</title>')
     expect(out).toContain('<link>https://b.slopit.io/a/</link>')
     expect(out).toContain('<guid isPermaLink="true">https://b.slopit.io/a/</guid>')

@@ -133,7 +133,7 @@ export const PostInputBaseSchema = z.object({
     .optional(),
   coverImage: httpUrl
     .describe(
-      'Cover image URL (http/https), shown above the post and used as its link-preview image. Use an uploaded image URL or any public image URL.',
+      'Cover image URL (http/https), shown above the post and used as its link-preview image. Prefer an uploaded image URL so browsers can request smaller copies. External URLs also work.',
     )
     .optional(),
   language: languageTag

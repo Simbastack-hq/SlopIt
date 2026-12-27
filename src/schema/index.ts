@@ -225,7 +225,9 @@ export const PostPatchSchema = z
     // `null` removes the cover; omitting the key leaves it unchanged.
     coverImage: httpUrl
       .nullable()
-      .describe('Cover image URL (http/https). Send null to remove the cover.')
+      .describe(
+        'Cover image URL (http/https). Prefer an uploaded image. Send null to remove the cover.',
+      )
       .optional(),
     // `null` clears a per-post override so the post follows the blog's
     // language again; omitting the key leaves it unchanged.

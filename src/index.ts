@@ -55,8 +55,9 @@ export type {
   SetFactResult,
 } from './facts.js'
 
-// Media primitives
-export { uploadMedia, listMedia, getMedia, deleteMedia } from './media.js'
+// Media primitives. uploadMedia stores the original only and is synchronous;
+// uploadMediaWithVariants (what REST and MCP use) also makes smaller copies.
+export { uploadMedia, uploadMediaWithVariants, listMedia, getMedia, deleteMedia } from './media.js'
 export type { MediaRow, MediaWithUrl, MediaLimits, UploadInput } from './media.js'
 
 // Auth

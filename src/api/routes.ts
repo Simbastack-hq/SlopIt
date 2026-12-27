@@ -9,7 +9,7 @@ import { updateBlog } from '../blogs.js'
 import { createPost, deletePost, getPost, listPosts, updatePost } from '../posts.js'
 import { parseMarkdownBody } from './markdown-body.js'
 import { signupBlog, signupExtraFields } from '../signup.js'
-import { uploadMedia, listMedia, getMedia, deleteMedia } from '../media.js'
+import { uploadMediaWithVariants, listMedia, getMedia, deleteMedia } from '../media.js'
 import type { MediaLimits } from '../media.js'
 import { previewFields } from '../preview.js'
 import { nextPostFields, postStatusBefore } from '../next-post.js'
@@ -253,7 +253,7 @@ export function mountRoutes(app: Hono<{ Variables: Vars }>, config: ApiRouterCon
         ? declared
         : (inferContentTypeFromFilename(file.name) ?? declared)
     const bytes = new Uint8Array(await file.arrayBuffer())
-    const media = uploadMedia(config.store, renderer, limits, c.var.blog, {
+    const media = await uploadMediaWithVariants(config.store, renderer, limits, c.var.blog, {
       filename: file.name,
       contentType: effectiveContentType,
       bytes,

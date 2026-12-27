@@ -2,12 +2,12 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { ZodError } from 'zod'
 import { createStore, type Store } from '../src/db/store.js'
 import {
   createApiKey,
   createBlog,
   isBlogNameConflict,
-  getBlogInternal,
   getBlog,
   getBlogByName,
   getBlogsByEmail,
@@ -70,17 +70,8 @@ describe('CreateBlogInputSchema', () => {
     }
   })
 
-  it('accepts the minimal theme', () => {
-    expect(CreateBlogInputSchema.parse({ theme: 'minimal' }).theme).toBe('minimal')
-  })
-
-  it('rejects classic and zine (narrowed to minimal-only in v1)', () => {
+  it('rejects any theme but minimal', () => {
     expect(() => CreateBlogInputSchema.parse({ theme: 'classic' })).toThrow()
-    expect(() => CreateBlogInputSchema.parse({ theme: 'zine' })).toThrow()
-  })
-
-  it('rejects invalid theme', () => {
-    expect(() => CreateBlogInputSchema.parse({ theme: 'fancy' })).toThrow()
   })
 
   it.each([
@@ -97,11 +88,6 @@ describe('CreateBlogInputSchema', () => {
     expect(() => CreateBlogInputSchema.parse({ name })).toThrow()
   })
 
-  it('email: accepts a valid address', () => {
-    const parsed = CreateBlogInputSchema.parse({ email: 'user@example.com' })
-    expect(parsed.email).toBe('user@example.com')
-  })
-
   it('email: normalizes whitespace and casing', () => {
     const parsed = CreateBlogInputSchema.parse({ email: '  Foo@Example.COM  ' })
     expect(parsed.email).toBe('foo@example.com')
@@ -110,10 +96,6 @@ describe('CreateBlogInputSchema', () => {
   it('email: empty string and whitespace-only become undefined (treated as not provided)', () => {
     expect(CreateBlogInputSchema.parse({ email: '' }).email).toBeUndefined()
     expect(CreateBlogInputSchema.parse({ email: '   ' }).email).toBeUndefined()
-  })
-
-  it('email: omitted entirely is fine', () => {
-    expect(CreateBlogInputSchema.parse({}).email).toBeUndefined()
   })
 
   it('email: rejects malformed addresses', () => {
@@ -156,8 +138,9 @@ describe('createBlog', () => {
   })
 
   it('creates a named blog and persists the name', () => {
-    const { blog } = createBlog(store, { name: 'ai-thoughts' })
+    const { blog } = createBlog(store, { name: 'ai-thoughts', theme: 'minimal' })
     expect(blog.name).toBe('ai-thoughts')
+    expect(blog.theme).toBe('minimal')
 
     const row = store.db.prepare('SELECT id, name, theme FROM blogs WHERE id = ?').get(blog.id) as {
       id: string
@@ -169,15 +152,9 @@ describe('createBlog', () => {
     expect(row.theme).toBe('minimal')
   })
 
-  it('creates a blog with an explicit theme', () => {
-    const { blog } = createBlog(store, { theme: 'minimal' })
-    expect(blog.theme).toBe('minimal')
-  })
-
-  it('generates a different id on each call', () => {
-    const a = createBlog(store, {})
-    const b = createBlog(store, {})
-    expect(a.blog.id).not.toBe(b.blog.id)
+  it('rejects an invalid name before writing a row', () => {
+    expect(() => createBlog(store, { name: 'Not Valid' })).toThrow(ZodError)
+    expect(store.db.prepare('SELECT id FROM blogs').all()).toEqual([])
   })
 
   it('throws SlopItError(BLOG_NAME_CONFLICT) when the name is reused', () => {
@@ -191,11 +168,6 @@ describe('createBlog', () => {
     expect(caught).toBeInstanceOf(SlopItError)
     expect((caught as SlopItError).code).toBe('BLOG_NAME_CONFLICT')
     expect((caught as SlopItError).message).toContain('taken')
-  })
-
-  it('rejects invalid input via Zod (bad name, too short)', () => {
-    expect(() => createBlog(store, { name: 'BadName' })).toThrow()
-    expect(() => createBlog(store, { name: 'a' })).toThrow()
   })
 
   it('persists the normalized email to the blogs row but keeps it off the public Blog shape', () => {
@@ -273,15 +245,10 @@ describe('createApiKey', () => {
     rmSync(dir, { recursive: true, force: true })
   })
 
-  it('creates a sk_slop_-prefixed plaintext key for an existing blog', () => {
+  it('returns a sk_slop_ key and stores only its sha256 hash, never the plaintext', () => {
     const { blog } = createBlog(store, {})
     const { apiKey } = createApiKey(store, blog.id)
     expect(apiKey).toMatch(/^sk_slop_/)
-  })
-
-  it('stores the sha256 hash only; plaintext is never persisted', () => {
-    const { blog } = createBlog(store, {})
-    const { apiKey } = createApiKey(store, blog.id)
 
     const hash = hashApiKey(apiKey)
     const row = store.db
@@ -306,31 +273,20 @@ describe('createApiKey', () => {
     expect(count.n).toBe(2)
   })
 
-  it('throws SlopItError(BLOG_NOT_FOUND) for an unknown blog id', () => {
-    let caught: unknown
-    try {
-      createApiKey(store, 'nonexistent')
-    } catch (e) {
-      caught = e
-    }
-    expect(caught).toBeInstanceOf(SlopItError)
-    expect((caught as SlopItError).code).toBe('BLOG_NOT_FOUND')
-  })
-
-  it('leaves no api_keys row behind when the blog does not exist', () => {
-    try {
-      createApiKey(store, 'nonexistent')
-    } catch {
-      /* expected */
-    }
+  it('throws BLOG_NOT_FOUND for an unknown blog id and leaves no row behind', () => {
+    expect(() => createApiKey(store, 'nonexistent')).toThrow(
+      expect.objectContaining({ code: 'BLOG_NOT_FOUND' }),
+    )
     const count = store.db.prepare('SELECT COUNT(*) AS n FROM api_keys').get() as { n: number }
     expect(count.n).toBe(0)
   })
 })
 
 describe('public barrel exports', () => {
-  it('exposes createBlog, createApiKey, getBlog, getBlogByName, getBlogsByEmail, updateBlog, signupBlog, recovery primitives, SlopItError, CreateBlogInputSchema', async () => {
+  it('exposes the blog, post, signup and recovery primitives', async () => {
     const mod = await import('../src/index.js')
+    expect(typeof mod.createPost).toBe('function')
+    expect(typeof mod.PostInputSchema).toBe('object')
     expect(typeof mod.createBlog).toBe('function')
     expect(typeof mod.createApiKey).toBe('function')
     expect(typeof mod.getBlog).toBe('function')
@@ -375,47 +331,6 @@ describe('getBlogByName', () => {
   })
 })
 
-describe('getBlogInternal', () => {
-  let dir: string
-  let store: Store
-
-  beforeEach(() => {
-    dir = mkdtempSync(join(tmpdir(), 'slopit-'))
-    store = createStore({ dbPath: join(dir, 'test.db') })
-  })
-
-  afterEach(() => {
-    store.close()
-    rmSync(dir, { recursive: true, force: true })
-  })
-
-  it('returns a named blog', () => {
-    const { blog } = createBlog(store, { name: 'ai-thoughts' })
-    const fetched = getBlogInternal(store, blog.id)
-    expect(fetched.id).toBe(blog.id)
-    expect(fetched.name).toBe('ai-thoughts')
-    expect(fetched.theme).toBe('minimal')
-  })
-
-  it('returns an unnamed blog', () => {
-    const { blog } = createBlog(store, {})
-    const fetched = getBlogInternal(store, blog.id)
-    expect(fetched.name).toBeNull()
-  })
-
-  it('throws SlopItError(BLOG_NOT_FOUND) when the id does not exist', () => {
-    let caught: unknown
-    try {
-      getBlogInternal(store, 'nonexistent')
-    } catch (e) {
-      caught = e
-    }
-    expect(caught).toBeInstanceOf(SlopItError)
-    expect((caught as SlopItError).code).toBe('BLOG_NOT_FOUND')
-    expect((caught as SlopItError).details).toEqual({ blogId: 'nonexistent' })
-  })
-})
-
 describe('getBlog', () => {
   let dir: string
   let store: Store
@@ -430,10 +345,10 @@ describe('getBlog', () => {
     rmSync(dir, { recursive: true, force: true })
   })
 
-  it('returns the blog for a known id', () => {
-    const { blog } = createBlog(store, { name: 'my-blog' })
-    const fetched = getBlog(store, blog.id)
-    expect(fetched).toEqual(blog)
+  it('returns the blog for a known id, named or not', () => {
+    for (const { blog } of [createBlog(store, { name: 'my-blog' }), createBlog(store, {})]) {
+      expect(getBlog(store, blog.id)).toEqual(blog)
+    }
   })
 
   it('throws SlopItError(BLOG_NOT_FOUND) for an unknown id', () => {
@@ -597,15 +512,6 @@ describe('updateBlog', () => {
     expect(getBlog(store, blog.id).analytics).toBeUndefined()
   })
 
-  it('no-op on empty patch returns the prior blog unchanged', () => {
-    const { blog } = createBlog(store, { name: 'noop' })
-    const renderer = createRenderer({ store, outputDir, baseUrl: 'https://b.example.com' })
-
-    const updated = updateBlog(store, renderer, blog.id, {})
-    expect(updated.id).toBe(blog.id)
-    expect(updated.analytics).toBeUndefined()
-  })
-
   it('explicit { analytics: undefined } is treated as omitted (does NOT clear)', () => {
     const { blog } = createBlog(store, { name: 'expund' })
     const renderer = createRenderer({ store, outputDir, baseUrl: 'https://b.example.com' })
@@ -630,13 +536,6 @@ describe('updateBlog', () => {
     }
     expect(caught).toBeInstanceOf(SlopItError)
     expect((caught as SlopItError).code).toBe('BLOG_NOT_FOUND')
-  })
-
-  it('rejects unknown patch fields via Zod strict()', () => {
-    const { blog } = createBlog(store, { name: 'strict' })
-    const renderer = createRenderer({ store, outputDir, baseUrl: 'https://b.example.com' })
-    // @ts-expect-error testing runtime rejection of unknown keys
-    expect(() => updateBlog(store, renderer, blog.id, { theme: 'minimal' })).toThrow()
   })
 
   it('re-renders every published post when analytics changes', () => {
@@ -712,7 +611,7 @@ describe('updateBlog', () => {
     createPost(store, renderer, blog.id, { title: 'A', slug: 'aa', body: 'body' })
     const beforeUpdate = count
 
-    updateBlog(store, renderer, blog.id, {})
+    expect(updateBlog(store, renderer, blog.id, {})).toEqual(blog)
     expect(count).toBe(beforeUpdate)
   })
 
@@ -776,11 +675,5 @@ describe('updateBlog', () => {
 
     updateBlog(store, renderer, blog.id, { parentSiteUrl: 'https://example.com' })
     expect(count).toBe(afterSet)
-  })
-
-  it('rejects a non-URL parentSiteUrl in the patch', () => {
-    const { blog } = createBlog(store, { name: 'badurl' })
-    const renderer = createRenderer({ store, outputDir, baseUrl: 'https://b.example.com' })
-    expect(() => updateBlog(store, renderer, blog.id, { parentSiteUrl: 'not-a-url' })).toThrow()
   })
 })

@@ -11,6 +11,7 @@ import { join } from 'node:path'
 import { getBlogInternal } from '../blogs.js'
 import type { Store } from '../db/store.js'
 import { loadBlogFacts } from '../facts.js'
+import { loadHostedImages } from '../media.js'
 import { listBlogLanguages, listPublishedPostsForBlog } from '../posts.js'
 import type { Blog, Post } from '../schema/index.js'
 import {
@@ -23,6 +24,14 @@ import {
 import { instant, materializePost, type FactRecord, type MaterializedPost } from './facts.js'
 import { brandCss, brandFavicon, renderFaviconLink, renderMastheadName } from './brand.js'
 import { buildFrontmatter } from './frontmatter.js'
+import {
+  addBodyPictures,
+  coverSizes,
+  findHosted,
+  renderPicture,
+  thumbSizes,
+  type HostedImages,
+} from './picture.js'
 import {
   blogDisplayName,
   buildJsonLd,
@@ -228,12 +237,12 @@ const EMPTY_STATE_HTML =
  * `'../../'` on a `lang/<tag>/` home, so post links resolve from either
  * depth.
  *
- * A post with an image gets a thumbnail beside its text: its share image
- * (cover → video thumbnail → first body image), so the list shows what a
- * link preview shows. For a video that's the last URL, hqdefault, which
- * always exists. The thumbnail is decorative (`alt=""`): the title beside
- * it is the link and says the same thing. The first three are in view on
- * load, so only the rest wait for the reader to scroll.
+ * A post gets a thumbnail beside its text when its share image (cover →
+ * video thumbnail → first body image) is one of the blog's own uploads
+ * with smaller copies (`images`). Any other image would load in full to
+ * fill a small box, so that row is text only. The thumbnail is decorative
+ * (`alt=""`): the title beside it is the link and says the same thing. The
+ * first three rows are in view on load, so only later ones load lazily.
  *
  * @internal
  */
@@ -242,14 +251,20 @@ export function renderPostList(
   locale: string,
   root: string,
   hrefPrefix = '',
+  images: HostedImages = new Map(),
 ): string {
   if (posts.length === 0) return EMPTY_STATE_HTML
   return posts
     .map((p, i) => {
       const excerpt = p.excerpt ? `<p>${escapeHtml(p.excerpt)}</p>` : ''
-      const image = resolveShareImages(p, root + p.slug + '/').at(-1)
-      const thumb = image
-        ? `<img class="post-item-thumb" src="${escapeHtml(image)}" alt=""${i < 3 ? '' : ' loading="lazy"'} decoding="async">`
+      const [image] = resolveShareImages(p, root + p.slug + '/')
+      const hosted = image ? findHosted(images, image, root) : undefined
+      const thumb = hosted
+        ? renderPicture(
+            `<img class="post-item-thumb" src="${escapeHtml(image)}" alt=""${i < 3 ? '' : ' loading="lazy"'} decoding="async">`,
+            hosted,
+            thumbSizes(hosted),
+          )
         : ''
       return (
         `<article class="post-item">` +
@@ -267,13 +282,22 @@ export function renderPostList(
 
 /**
  * Build the cover-image fragment. Empty string when no coverImage.
- * URL is escaped because it lands inside an HTML attribute.
+ * URL is escaped because it lands inside an HTML attribute. The cover is
+ * the first image a reader sees, so it loads ahead of the others; one of
+ * the blog's own uploads (`images`) also comes at the size the page needs.
  *
  * @internal
  */
-export function renderCoverImage(coverImage: string | undefined, alt: string): string {
+export function renderCoverImage(
+  coverImage: string | undefined,
+  alt: string,
+  images: HostedImages = new Map(),
+): string {
   if (!coverImage) return ''
-  return `<img class="cover" src="${escapeHtml(coverImage)}" alt="${escapeHtml(alt)}">`
+  const hosted = findHosted(images, coverImage, coverImage)
+  const size = hosted ? ` width="${hosted.width}" height="${hosted.height}"` : ''
+  const img = `<img class="cover" src="${escapeHtml(coverImage)}" alt="${escapeHtml(alt)}"${size} fetchpriority="high">`
+  return hosted ? renderPicture(img, hosted, coverSizes) : img
 }
 
 /**
@@ -810,6 +834,7 @@ export function createRenderer(config: RendererConfig): MutationRenderer {
     { post, bodyHtml, factsNote }: MaterializedPost,
     published: Post[],
     languages: string[],
+    images: HostedImages,
   ): void {
     const postDir = join(blogDir, post.slug)
     mkdirSync(postDir, { recursive: true })
@@ -881,10 +906,10 @@ export function createRenderer(config: RendererConfig): MutationRenderer {
           members.length > 1 ? alternates.map((a) => a.language).filter((l) => l !== lang) : [],
       }),
       jsonLd: buildJsonLd({ post, blog, canonicalUrl }),
-      coverImage: renderCoverImage(post.coverImage, post.title),
+      coverImage: renderCoverImage(post.coverImage, post.title, images),
       translations: renderLanguageNav(languageEntries, lang, strings.otherLanguages),
       languageMenu: renderLanguageMenu(languageEntries, lang, strings.otherLanguages),
-      postBody,
+      postBody: addBodyPictures(postBody, images, canonicalUrl, !post.coverImage),
       factsNote: factsNote
         ? `<p class="facts-note">${escapeHtml(factsNoteText(factsNote, lang))}</p>`
         : '',
@@ -916,6 +941,7 @@ export function createRenderer(config: RendererConfig): MutationRenderer {
         self,
         materializeAll(listPublishedPostsForBlog(config.store, blogId), facts).map((m) => m.post),
         listBlogLanguages(config.store, blogId),
+        loadHostedImages(config.store, blogId, baseUrl),
       )
 
       // Phase 2 — emit the .md sibling and refresh the per-blog manifests
@@ -939,8 +965,9 @@ export function createRenderer(config: RendererConfig): MutationRenderer {
       )
       const posts = published.map((m) => m.post)
       const languages = listBlogLanguages(config.store, blogId)
+      const images = loadHostedImages(config.store, blogId, baseUrl)
       for (const m of published) {
-        writePostHtml(blog, blogDir, m, posts, languages)
+        writePostHtml(blog, blogDir, m, posts, languages, images)
       }
     },
 
@@ -957,6 +984,7 @@ export function createRenderer(config: RendererConfig): MutationRenderer {
       const languages = listBlogLanguages(config.store, blogId)
       const rootLang = languages[0]
       const root = blogRootUrl()
+      const images = loadHostedImages(config.store, blogId, baseUrl)
       mkdirSync(blogDir, { recursive: true })
 
       // The slug `lang` is refused for new posts (POST_SLUG_RESERVED); a
@@ -1025,6 +1053,7 @@ export function createRenderer(config: RendererConfig): MutationRenderer {
             lang,
             root,
             prefix,
+            images,
           ),
           poweredBy: renderPoweredBy(),
           parentSiteLink: renderParentSiteLink(blog.parentSiteUrl, strings.mainSite, dirAttr),

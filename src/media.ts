@@ -1,8 +1,9 @@
-import { mkdirSync, unlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { Store } from './db/store.js'
 import { SlopItError } from './errors.js'
 import { generateShortId } from './ids.js'
+import { encodeVariants } from './image-variants.js'
 import type { MutationRenderer } from './rendering/generator.js'
 import type { Blog } from './schema/index.js'
 
@@ -44,10 +45,16 @@ function isAllowed(ct: string): ct is AllowedType {
   return (ALLOWED_TYPES as readonly string[]).includes(ct)
 }
 
-function urlFor(renderer: MutationRenderer, row: MediaRow): string {
-  const base = renderer.baseUrl.replace(/\/$/, '')
-  return base + '/_media/' + row.id + '.' + EXT_BY_TYPE[row.contentType]
+function mediaUrl(baseUrl: string, file: string): string {
+  return baseUrl.replace(/\/$/, '') + '/_media/' + file
 }
+
+function urlFor(renderer: MutationRenderer, row: MediaRow): string {
+  return mediaUrl(renderer.baseUrl, row.id + '.' + EXT_BY_TYPE[row.contentType])
+}
+
+// Ids hold no hyphen, so `<id>-` never matches another upload's files.
+const variantFile = (id: string, width: number) => `${id}-${width}.webp`
 
 export function uploadMedia(
   store: Store,
@@ -132,6 +139,99 @@ export function uploadMedia(
   return { ...row, url: urlFor(renderer, row) }
 }
 
+/**
+ * uploadMedia, plus smaller WebP copies for pages to offer browsers (see
+ * image-variants.ts). What the REST and MCP uploads call. The copies are a
+ * bonus: the upload has succeeded by the time they are made, and any
+ * failure making them is logged and leaves the original on its own. They
+ * don't count toward `bytes` or the blog's quota.
+ */
+export async function uploadMediaWithVariants(
+  store: Store,
+  renderer: MutationRenderer,
+  limits: MediaLimits,
+  blog: Blog,
+  input: UploadInput,
+): Promise<MediaWithUrl> {
+  const media = uploadMedia(store, renderer, limits, blog, input)
+  try {
+    await addVariants(store, renderer, media, input.bytes)
+  } catch (e) {
+    const message = e instanceof Error ? e.message : String(e)
+    console.error(`[slopit] no smaller copies of media ${media.id}: ${message}`)
+  }
+  return media
+}
+
+async function addVariants(
+  store: Store,
+  renderer: MutationRenderer,
+  media: MediaRow,
+  bytes: Uint8Array,
+): Promise<void> {
+  const variants = await encodeVariants(bytes)
+  if (variants === null) return
+  const { width, height, files } = variants
+  const dir = renderer.mediaDir(media.blogId)
+  // The row is updated last, so pages only ever see copies that are on
+  // disk. No row to update: the media was deleted while encoding.
+  let recorded = false
+  try {
+    for (const f of files) writeFileSync(join(dir, variantFile(media.id, f.width)), f.data)
+    recorded =
+      store.db
+        .prepare('UPDATE media SET variants_json = ? WHERE id = ?')
+        .run(JSON.stringify({ width, height, widths: files.map((f) => f.width) }), media.id)
+        .changes === 1
+  } finally {
+    if (!recorded) removeVariantFiles(dir, media.id)
+  }
+}
+
+// By name on disk rather than from the row, so files left by a crash
+// between writing them and recording them go too.
+function removeVariantFiles(dir: string, id: string): void {
+  if (!existsSync(dir)) return
+  for (const name of readdirSync(dir)) {
+    if (name.startsWith(id + '-')) rmSync(join(dir, name), { force: true })
+  }
+}
+
+/** An upload with smaller copies, as pages use it. */
+export interface HostedImage {
+  /** The original's displayed size in pixels. */
+  width: number
+  height: number
+  /** The copies' absolute URLs with their widths, ready for `srcset`. */
+  srcset: string
+}
+
+/** A blog's uploads that have smaller copies, by the original's URL. */
+export function loadHostedImages(
+  store: Store,
+  blogId: string,
+  baseUrl: string,
+): Map<string, HostedImage> {
+  const rows = store.db
+    .prepare(
+      `SELECT id, content_type, variants_json
+         FROM media WHERE blog_id = ? AND variants_json IS NOT NULL`,
+    )
+    .all(blogId) as { id: string; content_type: AllowedType; variants_json: string }[]
+  return new Map(
+    rows.map((r) => {
+      const { width, height, widths } = JSON.parse(r.variants_json) as {
+        width: number
+        height: number
+        widths: number[]
+      }
+      const srcset = widths.map((w) => `${mediaUrl(baseUrl, variantFile(r.id, w))} ${w}w`)
+      const original = mediaUrl(baseUrl, r.id + '.' + EXT_BY_TYPE[r.content_type])
+      return [new URL(original).href, { width, height, srcset: srcset.join(', ') }]
+    }),
+  )
+}
+
 function rowToMedia(r: {
   id: string
   blog_id: string
@@ -203,7 +303,9 @@ export function deleteMedia(
   const m = getMedia(store, renderer, blogId, id) // throws MEDIA_NOT_FOUND
   store.db.prepare('DELETE FROM media WHERE id = ?').run(id)
   const ext = EXT_BY_TYPE[m.contentType]
-  const path = join(renderer.mediaDir(blogId), id + '.' + ext)
+  const dir = renderer.mediaDir(blogId)
+  removeVariantFiles(dir, id)
+  const path = join(dir, id + '.' + ext)
   try {
     unlinkSync(path)
   } catch (e) {
