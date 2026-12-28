@@ -4,6 +4,8 @@ import type { ToolAnnotations } from '@modelcontextprotocol/sdk/types.js'
 import { updateBlog } from '../blogs.js'
 import { SlopItError } from '../errors.js'
 import { deleteFact, listFacts, setFact, SetFactInputSchema } from '../facts.js'
+import { createDraftApi, type DraftApi } from '../interactive/draft-api.js'
+import { MAX_REVISION, REVISION_RULE, TOKEN, TOKEN_RULE } from '../interactive/drafts.js'
 import { uploadMediaWithVariants, listMedia, deleteMedia } from '../media.js'
 import type { MediaLimits } from '../media.js'
 import { createPost, deletePost, getPost, listPosts, updatePost } from '../posts.js'
@@ -16,6 +18,8 @@ import {
   BlogOutput,
   DeletedOutput,
   FactListOutput,
+  InteractiveDraftOutput,
+  InteractiveRevisionsOutput,
   MediaListOutput,
   MediaOutput,
   PostListOutput,
@@ -25,6 +29,7 @@ import {
   SetFactOutput,
   SignupOutput,
 } from './output-schemas.js'
+import { resolveBearer } from './auth.js'
 import type { McpServerConfig } from './server.js'
 import { wrapTool } from './wrap-tool.js'
 
@@ -68,6 +73,14 @@ const DELETE: ToolAnnotations = {
   destructiveHint: true,
   idempotentHint: true,
   openWorldHint: true,
+}
+
+// Adds a draft that readers never see; a retry adds nothing.
+const SAVE_DRAFT: ToolAnnotations = {
+  readOnlyHint: false,
+  destructiveHint: false,
+  idempotentHint: true,
+  openWorldHint: false,
 }
 
 /** `title` + `annotations` for registerTool; spec puts the title in both. */
@@ -631,5 +644,92 @@ export function registerTools(server: McpServer, config: McpServerConfig): void 
       (args, ctx) =>
         deleteFact(config.store, config.rendererFor(ctx.blog!), ctx.blog!.id, args.name),
     ),
+  )
+
+  const drafts = createDraftApi(config)
+  if (drafts !== null) registerDraftTools(server, config, drafts)
+}
+
+// Only when the host passes `interactiveDrafts`. Neither tool sets
+// `idempotent`: wrapTool would replay a stored result without asking the host
+// whether the caller still has access. Drafts keep their own retry record.
+function registerDraftTools(server: McpServer, config: McpServerConfig, drafts: DraftApi): void {
+  const RevisionsInputSchema = z.object({ blog_id: BlogId, slug: PostSlug }).strict()
+
+  server.registerTool(
+    'get_interactive_revisions',
+    {
+      ...meta('Get interactive draft revisions', READ),
+      description:
+        'Get the two revisions save_interactive_draft needs for a published post. Call this first, then read the post with get_post: if the post changes after that, the save is refused instead of being attached to text you have not seen.',
+      inputSchema: RevisionsInputSchema,
+      outputSchema: InteractiveRevisionsOutput,
+    },
+    (args, extra) =>
+      wrapTool<z.infer<typeof RevisionsInputSchema>>(
+        config,
+        'get_interactive_revisions',
+        { auth: 'required', crossBlogGuard: 'no-echo' },
+        ({ slug }, ctx) => drafts.revisions(resolveBearer(extra, config)!, ctx.blog!.id, slug),
+      )(args, extra),
+  )
+
+  // Zod's .meta() puts the bounds in the tool's JSON Schema without enforcing
+  // them here. drafts.save does that, so a refusal is the same answer REST gives
+  // and not the SDK's own validation error.
+  const SaveDraftInputSchema = z
+    .object({
+      blog_id: BlogId,
+      slug: PostSlug,
+      article_revision: z.string().meta({
+        description:
+          '`article_revision` from get_interactive_revisions, taken before you read the post.',
+        pattern: TOKEN.source,
+      }),
+      expected_revision: z.number().meta({
+        description: `\`latest_revision\` from get_interactive_revisions; 0 for the first draft. Must be ${REVISION_RULE}.`,
+        type: 'integer',
+        minimum: 0,
+        maximum: MAX_REVISION,
+      }),
+      idempotency_key: z.string().meta({
+        description: `Required retry key, any unique string (e.g. a UUID) of ${TOKEN_RULE}. Retry with the same key and arguments to get the first result back.`,
+        pattern: TOKEN.source,
+      }),
+      attachment: z
+        .string()
+        .describe(
+          `The version 1 attachment as JSON text: a string, not an object. At most ${drafts.maxBytes} bytes.`,
+        ),
+    })
+    .strict()
+
+  server.registerTool(
+    'save_interactive_draft',
+    {
+      ...meta('Save interactive draft', SAVE_DRAFT),
+      description: [
+        'Save a draft of an interactive attachment for a published post on a public blog.',
+        'It only saves a draft: nothing is approved, published, run or shown to readers, so never tell the user it is live.',
+        'On ARTICLE_CHANGED or DRAFT_CHANGED, call get_interactive_revisions, read the post again and save with a new key.',
+        'On ATTACHMENT_INVALID, fix the field named in `details.field`.',
+        'On DRAFT_UNAVAILABLE, retry with the same `idempotency_key`.',
+      ].join(' '),
+      inputSchema: SaveDraftInputSchema,
+      outputSchema: InteractiveDraftOutput,
+    },
+    (args, extra) =>
+      wrapTool<z.infer<typeof SaveDraftInputSchema>>(
+        config,
+        'save_interactive_draft',
+        { auth: 'required', crossBlogGuard: 'no-echo' },
+        (input, ctx) =>
+          drafts.save(resolveBearer(extra, config)!, ctx.blog!.id, input.slug, {
+            articleRevision: input.article_revision,
+            expectedRevision: input.expected_revision,
+            idempotencyKey: input.idempotency_key,
+            attachment: input.attachment,
+          }),
+      )(args, extra),
   )
 }

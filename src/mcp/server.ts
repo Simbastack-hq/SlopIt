@@ -1,6 +1,7 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import type { BrandPolicy } from '../blogs.js'
 import type { Store } from '../db/store.js'
+import type { InteractiveDraftsConfig } from '../interactive/draft-api.js'
 import type { TranslationPolicy } from '../posts.js'
 import type { PublishLimit } from '../publish-limit.js'
 import type { MutationRenderer } from '../rendering/generator.js'
@@ -51,6 +52,8 @@ export interface McpServerConfig {
    * field is what the orchestration reads.
    */
   onSignup?: OnSignupHook
+  /** Mirrors ApiRouterConfig.interactiveDrafts. Unset: its tools are not registered or listed. */
+  interactiveDrafts?: InteractiveDraftsConfig
 }
 
 /**

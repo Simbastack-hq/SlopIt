@@ -2,6 +2,7 @@ import type { Context } from 'hono'
 import type { ErrorHandler } from 'hono/types'
 import type { ContentfulStatusCode } from 'hono/utils/http-status'
 import { mapErrorToEnvelope } from '../envelope.js'
+import { draftEnvelope } from '../interactive/draft-api.js'
 
 /**
  * Register via app.onError(errorMiddleware) — Hono's compose intercepts
@@ -13,7 +14,7 @@ export const errorMiddleware: ErrorHandler = (err, c) => {
 }
 
 export function respondError(c: Context, err: unknown): Response {
-  const env = mapErrorToEnvelope(err)
+  const env = draftEnvelope(err) ?? mapErrorToEnvelope(err)
   return c.json(
     { error: { code: env.code, message: env.message, details: env.details } },
     env.statusHint as ContentfulStatusCode,

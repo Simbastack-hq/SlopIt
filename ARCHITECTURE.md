@@ -38,6 +38,7 @@ The test: *"Could someone run this as a personal single-tenant blog on their lap
 | API-key auth (generate, hash, verify) | ✅ | |
 | RSS, sitemap, SEO meta | ✅ | |
 | Live facts (`{{fact:name}}` in post bodies, push-only) | ✅ | |
+| Interactive attachments: format, immutable drafts, static view (off unless the host opts in) | ✅ | |
 | Minimal single-blog dashboard | ✅ | |
 | Docker Compose for self-hosting | ✅ (`examples/`) | |
 | `llms.txt` + `slopit.SKILL.md` schemas | ✅ (generators) | ✅ (hosted instances) |
@@ -74,6 +75,8 @@ This is what lets both the self-hosted Docker Compose and the multi-tenant platf
 
 **Corollary:** core's rendering function takes a `blogId` and writes files. It does not know about hostnames, subdomains, or custom domains. Mapping `hostname → blogId` is the consumer's job. Platform does it via a subdomain/domain router; self-hosted does it by just having one blog.
 
+**Interactive attachments follow the same split.** Core validates them, stores immutable drafts and renders a static view. The host decides who may save, whether a post is public and which exact revision is approved, through two optional hooks: `interactiveDrafts` (REST + MCP) and `trustedAttachment` (renderer). Unset, there are no routes, no tools and no change to any page. The program inside an attachment is untrusted text: core never runs it and never writes it to a public file. Contract: [`docs/interactive.md`](./docs/interactive.md).
+
 ---
 
 ## Core: Repo Layout (`slopit`, public, MIT)
@@ -100,10 +103,12 @@ slopit/
 │   ├── mcp/
 │   │   ├── tools/                  # create_post, list_posts, get_schema...
 │   │   └── server.ts               # createMcpServer({ store, renderer })
+│   ├── interactive/                # opt-in: attachment format, immutable drafts
 │   ├── rendering/
 │   │   ├── markdown.ts             # md → html (marked or markdown-it)
 │   │   ├── templates.ts            # render template with {{vars}}
 │   │   ├── feeds.ts                # rss + sitemap
+│   │   ├── fallback.ts             # static view of an approved attachment
 │   │   └── generator.ts            # createRenderer() — writes static files
 │   ├── themes/
 │   │   ├── minimal/

@@ -7,10 +7,11 @@ import {
   rmSync,
   writeFileSync,
 } from 'node:fs'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { getBlogInternal } from '../blogs.js'
 import type { Store } from '../db/store.js'
 import { loadBlogFacts } from '../facts.js'
+import { renderedArticleRevision } from '../interactive/drafts.js'
 import { loadHostedImages } from '../media.js'
 import { listBlogLanguages, listPublishedPostsForBlog } from '../posts.js'
 import type { Blog, Post } from '../schema/index.js'
@@ -23,6 +24,7 @@ import {
 } from './feeds.js'
 import { instant, materializePost, type FactRecord, type MaterializedPost } from './facts.js'
 import { brandCss, brandFavicon, renderFaviconLink, renderMastheadName } from './brand.js'
+import { articleForTwin, renderFallback, type TrustedAttachment } from './fallback.js'
 import { buildFrontmatter } from './frontmatter.js'
 import {
   addBodyPictures,
@@ -84,10 +86,57 @@ export interface RendererConfig {
    * free blogs out of search; self-hosted callers pass nothing.
    */
   indexable?: (blogId: string) => boolean
+  /**
+   * The interactive attachment approved for a public post, or null.
+   * Default: none, and every output is unchanged. When there is one, its
+   * static view (see fallback.ts) follows the body on the post page and in
+   * `<slug>.md`, and the post's feed items get a one-line summary. Nothing
+   * is ever run, and the program text is in no output.
+   *
+   * Core does not approve anything. The host must return an attachment
+   * only while its owner's approval covers this exact post (its text
+   * included) and is not withdrawn: compare the approved revision with
+   * `renderedArticleRevision(store, post)`. Core can't check that, and an
+   * edit re-renders the post at once, so a host that ignores the text would
+   * put old examples under a new article. Core does ignore the answer when
+   * `post` is not the post as stored now: that output is written without
+   * the attachment.
+   *
+   * With this set, renders of one blog may overlap, in one process or
+   * several, and the files still end up as the last approval and edit left
+   * them (see renderFiles). Every process that renders the blog must set it.
+   * `renderPost` and `renderPostMarkdown` then use the live post stored at
+   * the slug, not the caller's copy, and write no post file when a published
+   * copy's post is no longer live.
+   *
+   * Read at render time, at least once per output: give the same answer
+   * until the approval changes, then re-render the post. Never asked about
+   * drafts (scheduled posts included), posts in a translation group, or
+   * posts showing live facts, whose text changes without an edit. Those stay
+   * plain. An invalid attachment or version id fails the render, and so
+   * does a body whose unclosed blocks leave no safe place for the view in
+   * `<slug>.md` (see articleForTwin).
+   */
+  trustedAttachment?: (post: Post) => TrustedAttachment | null
 }
 
 export interface Renderer {
   readonly baseUrl: string
+  /**
+   * True when posts may carry an attachment (`trustedAttachment` is set).
+   * Joining a translation group takes a post's attachment away, so the
+   * post writes then re-render an adopted target even when the post that
+   * adopts it stays a draft. Absent or false: that write touches no file.
+   * A renderer that wraps this one must pass it on, with `showsAttachment`.
+   */
+  readonly rendersAttachments?: boolean
+  /**
+   * Whether `post`, as stored now, has an approved attachment that this
+   * renderer would show. The post writes ask inside their transaction and
+   * refuse an edit or adoption that would take the attachment away.
+   * Required when `rendersAttachments` is true.
+   */
+  readonly showsAttachment?: (post: Post) => boolean
   renderPost(blogId: string, post: Post): void
   /**
    * Write the blog's home page(s): `index.html` for the root language
@@ -104,7 +153,10 @@ export interface Renderer {
    * translation group), so they are blog-level derived output like the
    * home pages: any change to the published set, or to a post's title,
    * description, language or group, must be followed by this call. HTML
-   * only — `.md` and the manifests do not depend on sibling posts.
+   * only — `.md` and the manifests do not depend on sibling posts. The
+   * exception is a renderer with `trustedAttachment`: a sibling joining a
+   * post's group (or failing to) changes whether that post shows its
+   * attachment, so its `.md` is re-written with its page.
    */
   renderBlogPosts(blogId: string): void
   /**
@@ -133,7 +185,8 @@ export interface MutationRenderer extends Renderer {
    * Remove the post directory for (blogId, slug). ENOENT-tolerant —
    * a missing directory is the desired end state and should not throw.
    * Hard I/O failures (EACCES, EIO) SHOULD throw so callers can apply
-   * compensation.
+   * compensation. A post from before the slug `lang` was reserved owns only
+   * `lang/index.html`: the language homes and feeds beside it must stay.
    */
   removePostFiles(blogId: string, slug: string): void
   /**
@@ -540,19 +593,44 @@ export function renderParentSiteLink(
  * `sitemap.xml`, `robots.txt` and the `lang/<tag>/` copies of the first
  * and third.
  *
- * Caller is responsible for `mkdirSync(dirname(path), { recursive: true })`
- * if the parent directory doesn't exist (matches the existing pattern in
- * `ensureThemeAssets` and `renderPost`).
+ * Creates the parent directory if it doesn't exist.
  *
  * @internal
  */
 function writeFileAtomic(path: string, content: string): void {
+  mkdirSync(dirname(path), { recursive: true })
   // Per-process temp name: a consumer's ops script can render beside its
   // live server, and a shared `.tmp` lets one process rename the other's
   // file away mid-write (ENOENT, which rolls back a live publish).
   const tmp = `${path}.${process.pid}.tmp`
   writeFileSync(tmp, content, 'utf8')
   renameSync(tmp, path)
+}
+
+/** How a render puts out a file: at once, or held back (see renderFiles). */
+type WriteFile = typeof writeFileAtomic
+
+/**
+ * Counts the finished renders and file removals of each blog, across every
+ * process on the database. Made here and not in a migration, so that a host
+ * without attachments gets no table.
+ */
+function renderCounter({ db }: Store) {
+  db.exec(
+    `CREATE TABLE IF NOT EXISTS interactive_renders (
+       blog_id  TEXT PRIMARY KEY REFERENCES blogs(id) ON DELETE CASCADE,
+       finished INTEGER NOT NULL
+     )`,
+  )
+  const read = db.prepare('SELECT finished FROM interactive_renders WHERE blog_id = ?').pluck()
+  const add = db.prepare(
+    `INSERT INTO interactive_renders (blog_id, finished) VALUES (?, 1)
+     ON CONFLICT (blog_id) DO UPDATE SET finished = finished + 1`,
+  )
+  return {
+    read: (blogId: string) => read.get(blogId) as number | undefined,
+    add: (blogId: string) => add.run(blogId),
+  }
 }
 
 /**
@@ -589,13 +667,10 @@ export function ensureThemeAssets(
   theme: ThemeAssets,
   blogOutputDir: string,
   blog: Pick<Blog, 'accentColor' | 'logoUrl' | 'faviconUrl'>,
+  write: WriteFile = writeFileAtomic,
 ): void {
-  mkdirSync(blogOutputDir, { recursive: true })
-  writeFileAtomic(
-    join(blogOutputDir, 'style.css'),
-    brandCss(readFileSync(theme.cssPath, 'utf8'), blog),
-  )
-  writeFileAtomic(
+  write(join(blogOutputDir, 'style.css'), brandCss(readFileSync(theme.cssPath, 'utf8'), blog))
+  write(
     join(blogOutputDir, 'favicon.svg'),
     brandFavicon(readFileSync(theme.faviconPath, 'utf8'), blog),
   )
@@ -631,6 +706,86 @@ export function createRenderer(config: RendererConfig): MutationRenderer {
 
   const blogOutputDir = (blogId: string) => join(config.outputDir, blogId)
 
+  const renders = config.trustedAttachment === undefined ? null : renderCounter(config.store)
+
+  // Every render goes through here. `build` must read all it needs itself,
+  // because it can run again. Without attachments its files are written as
+  // it makes them.
+  //
+  // With attachments, a render that read an old approval or post must not
+  // write after one that read a newer. So its files are held back, and
+  // written only if no other render or removal of the blog finished since
+  // before it read anything; otherwise it starts over. The write lock covers
+  // that check and the writes, not the build, so the host's callbacks run
+  // outside it. Only a render overtaken three times builds under the lock, so
+  // that a busy blog can't hold it up for ever.
+  //
+  // A build can also fail because it was overtaken: a host callback looks up a
+  // post that was just deleted. That starts over too, but only if a render
+  // finished or the live posts are no longer the ones it read. The posts are
+  // compared because a deletion commits before its own renders finish. Any
+  // other error is real and thrown at once; under the lock, every error is.
+  function renderFiles(
+    blogId: string,
+    build: (write: WriteFile, readPosts: () => Post[]) => void,
+  ): void {
+    const readPosts = () => listPublishedPostsForBlog(config.store, blogId)
+    if (renders === null) {
+      build(writeFileAtomic, readPosts)
+      return
+    }
+    const buildFiles = (read: () => Post[]) => {
+      const files: Parameters<WriteFile>[] = []
+      build((...file) => files.push(file), read)
+      return files
+    }
+    const finish = (files: Parameters<WriteFile>[]) => {
+      renders.add(blogId)
+      for (const file of files) writeFileAtomic(...file)
+    }
+    for (let overtaken = 0; overtaken < 3; overtaken++) {
+      const before = renders.read(blogId)
+      const seen: Post[][] = []
+      let files: Parameters<WriteFile>[]
+      try {
+        files = buildFiles(() => {
+          const posts = readPosts()
+          seen.push(posts)
+          return posts
+        })
+      } catch (e) {
+        const now = JSON.stringify(readPosts())
+        const isStale =
+          renders.read(blogId) !== before || seen.some((posts) => JSON.stringify(posts) !== now)
+        if (!isStale) throw e
+        continue
+      }
+      const finishIfCurrent = config.store.db.transaction(() => {
+        if (renders.read(blogId) !== before) return false
+        finish(files)
+        return true
+      })
+      if (finishIfCurrent.immediate()) return
+    }
+    config.store.db.transaction(() => finish(buildFiles(readPosts))).immediate()
+  }
+
+  // Every removal goes through here. With attachments it counts as a finished
+  // render: one that read the post before it was taken down then starts over,
+  // instead of writing the removed files back.
+  function removeFiles(blogId: string, remove: () => void): void {
+    if (renders === null) {
+      remove()
+      return
+    }
+    config.store.db
+      .transaction(() => {
+        remove()
+        renders.add(blogId)
+      })
+      .immediate()
+  }
+
   // Identity-default postprocess hook. Platform passes a real transform
   // (analytics injection); self-hosted callers don't, and pay nothing.
   const isIndexable = (blogId: string): boolean => config.indexable?.(blogId) ?? true
@@ -659,21 +814,59 @@ export function createRenderer(config: RendererConfig): MutationRenderer {
   const materializeAll = (posts: Post[], facts: Facts): MaterializedPost[] =>
     posts.map((p) => materializePost(p, facts))
 
+  // What a render of the caller's `post` shows. With attachments that is the
+  // live post at its slug, from the list this render read: the caller's copy
+  // may be from before an edit that is already on disk. Null when the copy is
+  // published and nothing is live there now, so a post taken down stays down.
+  const postToRender = (
+    post: Post,
+    published: MaterializedPost[],
+    facts: Facts,
+  ): MaterializedPost | null => {
+    if (renders !== null) {
+      const live = published.find((m) => m.post.slug === post.slug)
+      if (live !== undefined) return live
+      if (post.status === 'published') return null
+    }
+    return materializePost(post, facts)
+  }
+
+  // The static view of the post's approved attachment, when the host has one,
+  // and the article above it in the `.md` twin. Both here, so that a body the
+  // twin can't carry is refused before the page is written.
+  const fallbackFor = ({ post, factsNote }: MaterializedPost) => {
+    if (config.trustedAttachment === undefined) return null
+    if (post.status !== 'published' || post.translationGroup !== undefined || factsNote) return null
+    const trusted = config.trustedAttachment(post)
+    // An edit may have landed since this copy of the post was read, and the
+    // host's approval may cover only the new text. Checked after the host
+    // answers, so posts without an attachment cost no read, and before
+    // anything of this output is built.
+    if (!trusted || renderedArticleRevision(config.store, post) === null) return null
+    return { ...renderFallback(trusted), twinArticle: articleForTwin(post.body) }
+  }
+
   // The one honest line under a post that shows facts, in its language.
   const factsNoteText = (note: { oldestConfirmedAt: string }, lang: string): string =>
     stringsFor(lang).factsNote.replace('{date}', formatDate(note.oldestConfirmedAt, lang))
 
   // Emit the `<slug>.md` source file for a published post: YAML frontmatter
   // (8 fixed keys, blanks omitted) + the author's markdown body, with fact
-  // values in place and the facts note as a last paragraph.
+  // values in place and the facts note as a last paragraph, or the static
+  // view of an approved attachment after the body.
   function renderPostMarkdown(blogId: string, post: Post): void {
-    const blog = getBlogInternal(config.store, blogId)
-    writePostMarkdown(blog, materializePost(post, loadBlogFacts(config.store, blogId)))
+    renderFiles(blogId, (write, readPosts) => {
+      const blog = getBlogInternal(config.store, blogId)
+      const facts = loadBlogFacts(config.store, blogId)
+      const published = renders === null ? [] : materializeAll(readPosts(), facts)
+      const self = postToRender(post, published, facts)
+      if (self !== null) writePostMarkdown(write, blog, self)
+    })
   }
 
-  function writePostMarkdown(blog: Blog, { post, factsNote }: MaterializedPost): void {
-    const blogDir = blogOutputDir(blog.id)
-    mkdirSync(blogDir, { recursive: true })
+  function writePostMarkdown(write: WriteFile, blog: Blog, materialized: MaterializedPost): void {
+    const { post, factsNote } = materialized
+    const fallback = fallbackFor(materialized)
     const canonical = canonicalFor(post.slug)
     const sameDay = post.publishedAt && post.updatedAt === post.publishedAt ? null : post.updatedAt
     const frontmatter = buildFrontmatter({
@@ -688,36 +881,41 @@ export function createRenderer(config: RendererConfig): MutationRenderer {
       tags: post.tags,
     })
     const note = factsNote ? `\n\n${factsNoteText(factsNote, resolveLanguage(post, blog))}` : ''
-    const content = `${frontmatter}\n\n${post.body}${note}\n`
-    writeFileAtomic(join(blogDir, `${post.slug}.md`), content)
+    // Never both: a post showing facts has no view.
+    const article = fallback
+      ? `${fallback.twinArticle}\n\n${fallback.markdown}`
+      : `${post.body}${note}`
+    const content = `${frontmatter}\n\n${article}\n`
+    write(join(blogOutputDir(blog.id), `${post.slug}.md`), content)
   }
 
   function deletePostMarkdown(blogId: string, slug: string): void {
     // ENOENT-tolerant: missing file is the desired end state.
-    rmSync(join(config.outputDir, blogId, `${slug}.md`), { force: true })
+    removeFiles(blogId, () => {
+      rmSync(join(config.outputDir, blogId, `${slug}.md`), { force: true })
+    })
   }
 
   // Emit the per-blog manifest files together. They all read the same
   // published-posts list, so one method is cheaper than several.
   function renderManifests(blogId: string): void {
-    const blog = getBlogInternal(config.store, blogId)
-    writeManifests(blog, loadBlogFacts(config.store, blogId))
+    renderFiles(blogId, (write, readPosts) => {
+      const blog = getBlogInternal(config.store, blogId)
+      writeManifests(write, blog, readPosts(), loadBlogFacts(config.store, blogId))
+    })
   }
 
-  function writeManifests(blog: Blog, facts: Facts): void {
+  function writeManifests(write: WriteFile, blog: Blog, published: Post[], facts: Facts): void {
     const blogId = blog.id
     const blogDir = blogOutputDir(blogId)
-    mkdirSync(blogDir, { recursive: true })
 
     // Newest-first by publishedAt — same order users see on the home page.
     const materialized = materializeAll(
-      listPublishedPostsForBlog(config.store, blogId)
-        .slice()
-        .sort((a, b) => {
-          const ap = a.publishedAt ?? a.createdAt
-          const bp = b.publishedAt ?? b.createdAt
-          return bp.localeCompare(ap)
-        }),
+      published.slice().sort((a, b) => {
+        const ap = a.publishedAt ?? a.createdAt
+        const bp = b.publishedAt ?? b.createdAt
+        return bp.localeCompare(ap)
+      }),
       facts,
     )
     const all = materialized.map((m) => m.post)
@@ -740,31 +938,36 @@ export function createRenderer(config: RendererConfig): MutationRenderer {
         publishedAt: p.publishedAt ?? p.createdAt,
       })),
     })
-    writeFileAtomic(join(blogDir, 'llms.txt'), llmsTxt)
+    write(join(blogDir, 'llms.txt'), llmsTxt)
 
-    const rssItem = ({ post: p, bodyHtml, factsNote }: MaterializedPost) => ({
-      title: p.title,
-      canonicalUrl: canonicalFor(p.slug),
-      description: resolveDescription(p),
-      publishedAt: p.publishedAt ?? p.createdAt,
-      // A post showing facts can change without its author touching it,
-      // so its item says when (`<atom:updated>`); same-value confirmations
-      // never move it. Other posts' items stay as they always were.
-      ...(factsNote && instant(p.updatedAt) > instant(p.publishedAt ?? p.createdAt)
-        ? { updatedAt: new Date(instant(p.updatedAt)).toISOString() }
-        : {}),
-      author: p.author,
-      bodyHtml:
-        bodyHtml({ embeds: false }) +
-        (factsNote
-          ? `<p>${escapeHtml(factsNoteText(factsNote, resolveLanguage(p, blog)))}</p>\n`
-          : ''),
-    })
+    const rssItem = (m: MaterializedPost) => {
+      const { post: p, bodyHtml, factsNote } = m
+      const fallback = fallbackFor(m)
+      return {
+        title: p.title,
+        canonicalUrl: canonicalFor(p.slug),
+        description: resolveDescription(p),
+        publishedAt: p.publishedAt ?? p.createdAt,
+        // A post showing facts can change without its author touching it,
+        // so its item says when (`<atom:updated>`); same-value confirmations
+        // never move it. Other posts' items stay as they always were.
+        ...(factsNote && instant(p.updatedAt) > instant(p.publishedAt ?? p.createdAt)
+          ? { updatedAt: new Date(instant(p.updatedAt)).toISOString() }
+          : {}),
+        author: p.author,
+        bodyHtml:
+          bodyHtml({ embeds: false }) +
+          (factsNote
+            ? `<p>${escapeHtml(factsNoteText(factsNote, resolveLanguage(p, blog)))}</p>\n`
+            : '') +
+          (fallback ? `<p>${escapeHtml(fallback.feedText)}</p>\n` : ''),
+      }
+    }
 
     // `/feed.xml` — the 20 newest posts in every language, as it has
     // always been, so existing subscriptions never change meaning; the
     // channel `<language>` is the root language.
-    writeFileAtomic(
+    write(
       join(blogDir, 'feed.xml'),
       buildRssFeed({
         blog: { ...blog, language: rootLang },
@@ -781,7 +984,6 @@ export function createRenderer(config: RendererConfig): MutationRenderer {
     if (languages.length > 1) {
       for (const lang of languages) {
         const dir = join(blogDir, 'lang', languageSegment(lang))
-        mkdirSync(dir, { recursive: true })
         const home = root + 'lang/' + languageSegment(lang) + '/'
         const feedXml = buildRssFeed({
           blog: { ...blog, language: lang },
@@ -792,7 +994,7 @@ export function createRenderer(config: RendererConfig): MutationRenderer {
             .slice(0, 20)
             .map(rssItem),
         })
-        writeFileAtomic(join(dir, 'feed.xml'), feedXml)
+        write(join(dir, 'feed.xml'), feedXml)
       }
     }
 
@@ -808,17 +1010,14 @@ export function createRenderer(config: RendererConfig): MutationRenderer {
       posts: all.map((p) => ({ canonicalUrl: canonicalFor(p.slug), updatedAt: p.updatedAt })),
       updatedAt: latestUpdatedAt(all),
     })
-    writeFileAtomic(join(blogDir, 'sitemap.xml'), indexable ? sitemapXml : EMPTY_SITEMAP)
+    write(join(blogDir, 'sitemap.xml'), indexable ? sitemapXml : EMPTY_SITEMAP)
 
     // robots.txt — allow all, AI crawlers named, point at the sitemap.
     // Only takes effect when the blog is served at a host root. A file
     // without our header is the operator's crawl policy: leave it alone.
     const robotsPath = join(blogDir, 'robots.txt')
     if (isRendererRobotsTxt(robotsPath)) {
-      writeFileAtomic(
-        robotsPath,
-        buildRobotsTxt({ sitemapUrl: indexable ? root + 'sitemap.xml' : null }),
-      )
+      write(robotsPath, buildRobotsTxt({ sitemapUrl: indexable ? root + 'sitemap.xml' : null }))
     }
   }
 
@@ -829,16 +1028,16 @@ export function createRenderer(config: RendererConfig): MutationRenderer {
   // blog's language list (root first). Caller has already run
   // ensureThemeAssets.
   function writePostHtml(
+    write: WriteFile,
     blog: Blog,
     blogDir: string,
-    { post, bodyHtml, factsNote }: MaterializedPost,
+    materialized: MaterializedPost,
     published: Post[],
     languages: string[],
     images: HostedImages,
   ): void {
-    const postDir = join(blogDir, post.slug)
-    mkdirSync(postDir, { recursive: true })
-
+    const { post, bodyHtml, factsNote } = materialized
+    const fallback = fallbackFor(materialized)
     const canonicalUrl = canonicalFor(post.slug)
     const rootLang = languages[0]
 
@@ -909,7 +1108,10 @@ export function createRenderer(config: RendererConfig): MutationRenderer {
       coverImage: renderCoverImage(post.coverImage, post.title, images),
       translations: renderLanguageNav(languageEntries, lang, strings.otherLanguages),
       languageMenu: renderLanguageMenu(languageEntries, lang, strings.otherLanguages),
-      postBody: addBodyPictures(postBody, images, canonicalUrl, !post.coverImage),
+      // The attachment's view stays out of `toc` below: the rail brings a
+      // script, and an attachment must never be what adds one to a page.
+      postBody:
+        addBodyPictures(postBody, images, canonicalUrl, !post.coverImage) + (fallback?.html ?? ''),
       factsNote: factsNote
         ? `<p class="facts-note">${escapeHtml(factsNoteText(factsNote, lang))}</p>`
         : '',
@@ -920,177 +1122,200 @@ export function createRenderer(config: RendererConfig): MutationRenderer {
       parentSiteLink: renderParentSiteLink(blog.parentSiteUrl, strings.mainSite, dir),
     })
 
-    writeFileAtomic(join(postDir, 'index.html'), applyPostprocess(html, blog.id))
+    write(join(blogDir, post.slug, 'index.html'), applyPostprocess(html, blog.id))
   }
 
   return {
     baseUrl,
+    rendersAttachments: config.trustedAttachment !== undefined,
+    // The same test the outputs use, so the two can't disagree.
+    showsAttachment: (post) =>
+      fallbackFor(materializePost(post, loadBlogFacts(config.store, post.blogId))) !== null,
 
     renderPost(blogId, post) {
-      const blog = getBlogInternal(config.store, blogId)
-      const blogDir = blogOutputDir(blogId)
+      renderFiles(blogId, (write, readPosts) => {
+        const blog = getBlogInternal(config.store, blogId)
+        const blogDir = blogOutputDir(blogId)
 
-      // ensureThemeAssets BEFORE HTML write — see spec's Render sequencing section
-      ensureThemeAssets(theme, blogDir, blog)
+        // ensureThemeAssets BEFORE HTML write — see spec's Render sequencing section
+        ensureThemeAssets(theme, blogDir, blog, write)
 
-      const facts = loadBlogFacts(config.store, blogId)
-      const self = materializePost(post, facts)
-      writePostHtml(
-        blog,
-        blogDir,
-        self,
-        materializeAll(listPublishedPostsForBlog(config.store, blogId), facts).map((m) => m.post),
-        listBlogLanguages(config.store, blogId),
-        loadHostedImages(config.store, blogId, baseUrl),
-      )
+        const facts = loadBlogFacts(config.store, blogId)
+        const published = materializeAll(readPosts(), facts)
+        const self = postToRender(post, published, facts)
+        if (self === null) return
+        writePostHtml(
+          write,
+          blog,
+          blogDir,
+          self,
+          published.map((m) => m.post),
+          listBlogLanguages(config.store, blogId),
+          loadHostedImages(config.store, blogId, baseUrl),
+        )
 
-      // Phase 2 — emit the .md sibling and refresh the per-blog manifests
-      // whenever a published post is rendered. Drafts skip both (no
-      // canonical URL, would break feed.xml).
-      if (post.status === 'published') {
-        writePostMarkdown(blog, self)
-        writeManifests(blog, facts)
-      }
+        // Phase 2 — emit the .md sibling and refresh the per-blog manifests
+        // whenever a published post is rendered. Drafts skip both (no
+        // canonical URL, would break feed.xml).
+        if (self.post.status === 'published') {
+          writePostMarkdown(write, blog, self)
+          writeManifests(write, blog, readPosts(), facts)
+        }
+      })
     },
 
     renderBlogPosts(blogId) {
-      const blog = getBlogInternal(config.store, blogId)
-      const blogDir = blogOutputDir(blogId)
+      renderFiles(blogId, (write, readPosts) => {
+        const blog = getBlogInternal(config.store, blogId)
+        const blogDir = blogOutputDir(blogId)
 
-      ensureThemeAssets(theme, blogDir, blog)
+        ensureThemeAssets(theme, blogDir, blog, write)
 
-      const published = materializeAll(
-        listPublishedPostsForBlog(config.store, blogId),
-        loadBlogFacts(config.store, blogId),
-      )
-      const posts = published.map((m) => m.post)
-      const languages = listBlogLanguages(config.store, blogId)
-      const images = loadHostedImages(config.store, blogId, baseUrl)
-      for (const m of published) {
-        writePostHtml(blog, blogDir, m, posts, languages, images)
-      }
+        const published = materializeAll(readPosts(), loadBlogFacts(config.store, blogId))
+        const posts = published.map((m) => m.post)
+        const languages = listBlogLanguages(config.store, blogId)
+        const images = loadHostedImages(config.store, blogId, baseUrl)
+        for (const m of published) {
+          writePostHtml(write, blog, blogDir, m, posts, languages, images)
+          if (config.trustedAttachment !== undefined) writePostMarkdown(write, blog, m)
+        }
+      })
     },
 
     renderBlog(blogId) {
-      const blog = getBlogInternal(config.store, blogId)
-      const blogDir = blogOutputDir(blogId)
+      renderFiles(blogId, (write, readPosts) => {
+        const blog = getBlogInternal(config.store, blogId)
+        const blogDir = blogOutputDir(blogId)
 
-      ensureThemeAssets(theme, blogDir, blog)
+        ensureThemeAssets(theme, blogDir, blog, write)
 
-      const facts = loadBlogFacts(config.store, blogId)
-      const posts = materializeAll(listPublishedPostsForBlog(config.store, blogId), facts).map(
-        (m) => m.post,
-      )
-      const languages = listBlogLanguages(config.store, blogId)
-      const rootLang = languages[0]
-      const root = blogRootUrl()
-      const images = loadHostedImages(config.store, blogId, baseUrl)
-      mkdirSync(blogDir, { recursive: true })
+        const facts = loadBlogFacts(config.store, blogId)
+        const posts = materializeAll(readPosts(), facts).map((m) => m.post)
+        const languages = listBlogLanguages(config.store, blogId)
+        const rootLang = languages[0]
+        const root = blogRootUrl()
+        const images = loadHostedImages(config.store, blogId, baseUrl)
 
-      // The slug `lang` is refused for new posts (POST_SLUG_RESERVED); a
-      // post written before that rule would share `lang/` with the home
-      // pages. Refuse to write over it rather than corrupt either.
-      if (languages.length > 1 && existsSync(join(blogDir, 'lang.md'))) {
-        throw new Error(
-          `Blog ${blogId}: a post with slug "lang" occupies the per-language home directory; rename that post before publishing in more than one language`,
-        )
-      }
+        // The slug `lang` is refused for new posts (POST_SLUG_RESERVED); a
+        // post written before that rule would share `lang/` with the home
+        // pages. Refuse to write over it rather than corrupt either.
+        if (languages.length > 1 && existsSync(join(blogDir, 'lang.md'))) {
+          throw new Error(
+            `Blog ${blogId}: a post with slug "lang" occupies the per-language home directory; rename that post before publishing in more than one language`,
+          )
+        }
 
-      const homes = languages.map((l) => ({ language: l, url: homeUrl(root, l, rootLang) }))
+        const homes = languages.map((l) => ({ language: l, url: homeUrl(root, l, rootLang) }))
 
-      // The pages to write. `/` is the root language's canonical home. On
-      // a multilingual blog every language — the root included — also has
-      // a stable home at `lang/<tag>/`, so its URL and feed survive the
-      // root changing (which a publish can cause, see listBlogLanguages).
-      // The root language's `lang/` copy is a duplicate: it points its
-      // canonical at `/` and carries no hreflang of its own.
-      const pages: {
-        lang: string
-        dir: string
-        prefix: string
-        canonical: boolean
-        feedUrl: string
-      }[] = [
-        { lang: rootLang, dir: blogDir, prefix: '', canonical: true, feedUrl: root + 'feed.xml' },
-        ...(languages.length > 1
-          ? languages.map((l) => ({
-              lang: l,
-              dir: join(blogDir, 'lang', languageSegment(l)),
-              prefix: '../../',
-              canonical: l !== rootLang,
-              feedUrl: root + 'lang/' + languageSegment(l) + '/feed.xml',
-            }))
-          : []),
-      ]
+        // The pages to write. `/` is the root language's canonical home. On
+        // a multilingual blog every language — the root included — also has
+        // a stable home at `lang/<tag>/`, so its URL and feed survive the
+        // root changing (which a publish can cause, see listBlogLanguages).
+        // The root language's `lang/` copy is a duplicate: it points its
+        // canonical at `/` and carries no hreflang of its own.
+        const pages: {
+          lang: string
+          dir: string
+          prefix: string
+          canonical: boolean
+          feedUrl: string
+        }[] = [
+          { lang: rootLang, dir: blogDir, prefix: '', canonical: true, feedUrl: root + 'feed.xml' },
+          ...(languages.length > 1
+            ? languages.map((l) => ({
+                lang: l,
+                dir: join(blogDir, 'lang', languageSegment(l)),
+                prefix: '../../',
+                canonical: l !== rootLang,
+                feedUrl: root + 'lang/' + languageSegment(l) + '/feed.xml',
+              }))
+            : []),
+        ]
 
-      // Each home page is in its language: its posts, its chrome strings,
-      // its `lang`/`dir`, its dates.
-      for (const page of pages) {
-        const { lang, prefix } = page
-        mkdirSync(page.dir, { recursive: true })
-        const dirAttr = textDirection(lang)
-        const strings = stringsFor(lang)
-        const languageEntries = languages.map((l) => ({
-          language: l,
-          href: `${prefix}lang/${languageSegment(l)}/`,
-        }))
+        // Each home page is in its language: its posts, its chrome strings,
+        // its `lang`/`dir`, its dates.
+        for (const page of pages) {
+          const { lang, prefix } = page
+          const dirAttr = textDirection(lang)
+          const strings = stringsFor(lang)
+          const languageEntries = languages.map((l) => ({
+            language: l,
+            href: `${prefix}lang/${languageSegment(l)}/`,
+          }))
 
-        const html = render(theme.index, {
-          lang,
-          dir: dirAttr,
-          blogName: blogDisplayName(blog),
-          mastheadName: renderMastheadName(blogDisplayName(blog), blog),
-          themeCssHref: prefix + 'style.css',
-          faviconLink: renderFaviconLink(blog, prefix + 'favicon.svg'),
-          canonicalUrl: homeUrl(root, lang, rootLang),
-          // `/` → the all-languages feed; `lang/<tag>/` → that language's.
-          feedUrl: page.feedUrl,
-          alternates: page.canonical ? renderAlternates(homes, rootLang) : '',
-          languageNav: renderLanguageNav(languageEntries, lang, strings.otherLanguages),
-          languageMenu: renderLanguageMenu(languageEntries, lang, strings.otherLanguages),
-          postList: renderPostList(
-            posts.filter((p) => resolveLanguage(p, blog) === lang),
+          const html = render(theme.index, {
             lang,
-            root,
-            prefix,
-            images,
-          ),
-          poweredBy: renderPoweredBy(),
-          parentSiteLink: renderParentSiteLink(blog.parentSiteUrl, strings.mainSite, dirAttr),
-        })
+            dir: dirAttr,
+            blogName: blogDisplayName(blog),
+            mastheadName: renderMastheadName(blogDisplayName(blog), blog),
+            themeCssHref: prefix + 'style.css',
+            faviconLink: renderFaviconLink(blog, prefix + 'favicon.svg'),
+            canonicalUrl: homeUrl(root, lang, rootLang),
+            // `/` → the all-languages feed; `lang/<tag>/` → that language's.
+            feedUrl: page.feedUrl,
+            alternates: page.canonical ? renderAlternates(homes, rootLang) : '',
+            languageNav: renderLanguageNav(languageEntries, lang, strings.otherLanguages),
+            languageMenu: renderLanguageMenu(languageEntries, lang, strings.otherLanguages),
+            postList: renderPostList(
+              posts.filter((p) => resolveLanguage(p, blog) === lang),
+              lang,
+              root,
+              prefix,
+              images,
+            ),
+            poweredBy: renderPoweredBy(),
+            parentSiteLink: renderParentSiteLink(blog.parentSiteUrl, strings.mainSite, dirAttr),
+          })
 
-        writeFileAtomic(join(page.dir, 'index.html'), applyPostprocess(html, blogId))
-      }
+          write(join(page.dir, 'index.html'), applyPostprocess(html, blogId))
+        }
 
-      // Every page links /feed.xml, but the manifests are otherwise written
-      // only when a post's lifecycle changes. A blog with no published posts
-      // gets them here (an empty feed, so the link never 404s), rewritten
-      // every time because nothing else would carry a new baseUrl or title
-      // into them. With posts, a missing feed is written once.
-      if (posts.length === 0 || !existsSync(join(blogDir, 'feed.xml'))) writeManifests(blog, facts)
+        // Every page links /feed.xml, but the manifests are otherwise written
+        // only when a post's lifecycle changes. A blog with no published posts
+        // gets them here (an empty feed, so the link never 404s), rewritten
+        // every time because nothing else would carry a new baseUrl or title
+        // into them. With posts, a missing feed is written once.
+        if (posts.length === 0 || !existsSync(join(blogDir, 'feed.xml'))) {
+          writeManifests(write, blog, readPosts(), facts)
+        }
+      })
     },
 
     pruneLanguageHomes(blogId) {
-      const langDir = join(config.outputDir, blogId, 'lang')
-      if (!existsSync(langDir)) return
-      // `lang/` holds only what renderBlog and renderManifests wrote: one
-      // directory per language with published posts while the blog is
-      // multilingual, none once it is back to one language.
-      const languages = listBlogLanguages(config.store, blogId)
-      const keep = new Set(languages.length > 1 ? languages.map(languageSegment) : [])
-      // Directories only: a post written before the slug `lang` was
-      // reserved owns `lang/index.html` (a file), and that is not ours to
-      // remove. `lang/` itself goes only when nothing at all is left.
-      for (const entry of readdirSync(langDir, { withFileTypes: true })) {
-        if (entry.isDirectory() && !keep.has(entry.name)) {
-          rmSync(join(langDir, entry.name), { recursive: true, force: true })
+      removeFiles(blogId, () => {
+        const langDir = join(config.outputDir, blogId, 'lang')
+        if (!existsSync(langDir)) return
+        // `lang/` holds only what renderBlog and renderManifests wrote: one
+        // directory per language with published posts while the blog is
+        // multilingual, none once it is back to one language.
+        const languages = listBlogLanguages(config.store, blogId)
+        const keep = new Set(languages.length > 1 ? languages.map(languageSegment) : [])
+        // Directories only: a post written before the slug `lang` was
+        // reserved owns `lang/index.html` (a file), and that is not ours to
+        // remove. `lang/` itself goes only when nothing at all is left.
+        for (const entry of readdirSync(langDir, { withFileTypes: true })) {
+          if (entry.isDirectory() && !keep.has(entry.name)) {
+            rmSync(join(langDir, entry.name), { recursive: true, force: true })
+          }
         }
-      }
-      if (readdirSync(langDir).length === 0) rmSync(langDir, { recursive: true, force: true })
+        if (readdirSync(langDir).length === 0) rmSync(langDir, { recursive: true, force: true })
+      })
     },
 
     removePostFiles(blogId, slug) {
-      rmSync(join(config.outputDir, blogId, slug), { recursive: true, force: true })
+      removeFiles(blogId, () => {
+        const postDir = join(config.outputDir, blogId, slug)
+        if (slug !== 'lang') {
+          rmSync(postDir, { recursive: true, force: true })
+          return
+        }
+        // A post written before the slug `lang` was reserved shares this
+        // directory with the language homes. Only its page is its own.
+        rmSync(join(postDir, 'index.html'), { force: true })
+        if (existsSync(postDir) && readdirSync(postDir).length === 0) {
+          rmSync(postDir, { recursive: true, force: true })
+        }
+      })
     },
     renderPostMarkdown,
     deletePostMarkdown,

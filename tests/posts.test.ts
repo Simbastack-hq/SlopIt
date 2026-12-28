@@ -6,8 +6,9 @@ import { ZodError } from 'zod'
 import { createStore, type Store } from '../src/db/store.js'
 import { createBlog } from '../src/blogs.js'
 import { SlopItError } from '../src/errors.js'
-import { createRenderer } from '../src/rendering/generator.js'
-import { PostInputSchema } from '../src/schema/index.js'
+import { setFact } from '../src/facts.js'
+import { createRenderer, type MutationRenderer } from '../src/rendering/generator.js'
+import { PostInputSchema, type Post, type PostPatchInput } from '../src/schema/index.js'
 import {
   createPost,
   isPostSlugConflict,
@@ -18,6 +19,7 @@ import {
   updatePost,
   deletePost,
 } from '../src/posts.js'
+import { publishDuePosts } from '../src/schedule.js'
 
 describe('PostInputSchema', () => {
   it('accepts the minimum well-formed input', () => {
@@ -747,5 +749,417 @@ describe('deletePost', () => {
     expect(() => getPost(store, blogId, post.slug)).toThrow(
       expect.objectContaining({ code: 'POST_NOT_FOUND' }),
     )
+  })
+})
+
+describe('a post another process changes or replaces during a write', () => {
+  let dir: string
+  let outDir: string
+  let store: Store
+  let other: Store
+  let renderer: MutationRenderer
+  let otherRenderer: MutationRenderer
+  let blogId: string
+  let oldId: string
+  /** The post whose tool is approved, and so shown. */
+  let approvedId: string | undefined
+
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'slopit-replaced-'))
+    outDir = join(dir, 'out')
+    store = createStore({ dbPath: join(dir, 'test.db') })
+    other = createStore({ dbPath: join(dir, 'test.db') })
+    const config = {
+      outputDir: outDir,
+      baseUrl: 'https://b.example',
+      trustedAttachment: () => null,
+    }
+    const showsAttachment = (post: Post) => post.id === approvedId
+    renderer = { ...createRenderer({ ...config, store }), showsAttachment }
+    otherRenderer = { ...createRenderer({ ...config, store: other }), showsAttachment }
+    approvedId = undefined
+    blogId = createBlog(store, { name: 'race' }).blog.id
+    oldId = createPost(store, renderer, blogId, { title: 'Tool', body: 'Old.' }).post.id
+  })
+
+  afterEach(() => {
+    vi.restoreAllMocks()
+    vi.useRealTimers()
+    other.close()
+    store.close()
+    rmSync(dir, { recursive: true, force: true })
+  })
+
+  const replace = () => {
+    other.db.prepare('DELETE FROM posts WHERE id = ?').run(oldId)
+    const input = { title: 'Approved', slug: 'tool', body: 'Approved.' }
+    approvedId = createPost(other, otherRenderer, blogId, input).post.id
+  }
+  const expectApprovedIntact = () => {
+    const post = getPost(store, blogId, 'tool')
+    expect(post).toMatchObject({ id: approvedId, body: 'Approved.', status: 'published' })
+    for (const file of ['tool/index.html', 'tool.md']) {
+      expect(readFileSync(join(outDir, blogId, file), 'utf8'), file).toContain('Approved.')
+    }
+  }
+
+  const expectNoFiles = () => {
+    for (const file of ['tool/index.html', 'tool.md']) {
+      expect(existsSync(join(outDir, blogId, file)), file).toBe(false)
+    }
+  }
+
+  const edit = () => updatePost(store, renderer, blogId, 'tool', { body: 'Stale.' })
+  const unpublish = () => updatePost(store, renderer, blogId, 'tool', { status: 'draft' })
+  const remove = () => deletePost(store, renderer, blogId, 'tool')
+
+  /** Runs `change` once the next write has loaded its post, before its transaction. */
+  const beforeWrite = (change: () => void) => {
+    const transaction = store.db.transaction.bind(store.db)
+    vi.spyOn(store.db, 'transaction').mockImplementationOnce((fn) => {
+      change()
+      return transaction(fn)
+    })
+  }
+  const takeDown = () => updatePost(other, otherRenderer, blogId, 'tool', { status: 'draft' })
+
+  it.each<[string, () => unknown]>([
+    ['an edit', edit],
+    ['an unpublish', unpublish],
+    ['a delete', remove],
+  ])('%s that loaded the old post never lands on its replacement', (_, write) => {
+    beforeWrite(replace)
+    expect(write).toThrow(expect.objectContaining({ code: 'POST_NOT_FOUND' }))
+    expectApprovedIntact()
+  })
+
+  it('an edit that loaded a live post leaves it down after a takedown', () => {
+    approvedId = oldId
+    beforeWrite(takeDown)
+    updatePost(store, renderer, blogId, 'tool', { title: 'Stale' })
+    const post = getPost(store, blogId, 'tool')
+    expect(post).toMatchObject({ title: 'Stale', status: 'draft', publishedAt: null })
+    expectNoFiles()
+  })
+
+  it('a write that asks for "published" is refused after a takedown', () => {
+    beforeWrite(takeDown)
+    expect(() =>
+      updatePost(store, renderer, blogId, 'tool', { body: 'Stale.', status: 'published' }),
+    ).toThrow(expect.objectContaining({ code: 'POST_NOT_FOUND' }))
+    expect(getPost(store, blogId, 'tool')).toMatchObject({ body: 'Old.', status: 'draft' })
+  })
+
+  // A refused publish would also cost a scheduled post its schedule.
+  it.each<['published' | 'draft', 'published' | 'draft']>([
+    ['draft', 'published'],
+    ['published', 'draft'],
+  ])('a move from %s to %s keeps the text of an edit made since', (from, to) => {
+    updatePost(store, renderer, blogId, 'tool', { status: from })
+    beforeWrite(() => updatePost(other, otherRenderer, blogId, 'tool', { body: 'Newer.' }))
+    updatePost(store, renderer, blogId, 'tool', { status: to })
+    expect(getPost(store, blogId, 'tool')).toMatchObject({ body: 'Newer.', status: to })
+  })
+
+  it('a delete takes a post published since it was loaded off the home page', () => {
+    const home = () => readFileSync(join(outDir, blogId, 'index.html'), 'utf8')
+    unpublish()
+    beforeWrite(() => {
+      updatePost(other, otherRenderer, blogId, 'tool', { status: 'published' })
+      expect(home()).toContain('tool/')
+    })
+    remove()
+    expect(home()).not.toContain('tool/')
+  })
+
+  it.each<[string, () => void]>([
+    ['a replacement', replace],
+    [
+      'a newer edit in the same millisecond',
+      () => {
+        updatePost(other, otherRenderer, blogId, 'tool', { body: 'Approved.' })
+        approvedId = oldId
+      },
+    ],
+  ])('undoing a failed edit never puts old text over %s', (_, change) => {
+    vi.setSystemTime(Date.now()) // stops the clock
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    vi.spyOn(renderer, 'renderBlog').mockImplementationOnce(() => {
+      change()
+      throw new Error('synthetic')
+    })
+    expect(edit).toThrow(/^synthetic \(compensation incomplete: .*left as it is\)$/)
+    expectApprovedIntact()
+  })
+
+  it('undoing a failed create never deletes a newer edit of the post', () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    vi.spyOn(renderer, 'renderBlog').mockImplementationOnce(() => {
+      updatePost(other, otherRenderer, blogId, 'new', { body: 'Newer.' })
+      throw new Error('synthetic')
+    })
+    expect(() => createPost(store, renderer, blogId, { title: 'New', body: 'b' })).toThrow(
+      /^synthetic \(compensation incomplete: .*left as it is\)$/,
+    )
+    expect(getPost(store, blogId, 'new')).toMatchObject({ body: 'Newer.', status: 'published' })
+  })
+
+  it('undoing a failed edit spares the text a tool was approved on meanwhile', () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    vi.spyOn(renderer, 'renderBlog').mockImplementationOnce(() => {
+      approvedId = oldId // the post's row does not change
+      throw new Error('synthetic')
+    })
+    expect(edit).toThrow(/^synthetic \(compensation incomplete: .*left as it is\)$/)
+    expect(getPost(store, blogId, 'tool')).toMatchObject({ body: 'Stale.', status: 'published' })
+    expect(readFileSync(join(outDir, blogId, 'tool.md'), 'utf8')).toContain('Stale.')
+  })
+
+  /** An unpublish that fails, and can't be undone because of a newer edit. */
+  const failToUnpublish = () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    vi.spyOn(renderer, 'renderBlog').mockImplementationOnce(() => {
+      updatePost(other, otherRenderer, blogId, 'tool', { title: 'Newer' })
+      throw new Error('synthetic')
+    })
+    expect(unpublish).toThrow(/^synthetic \(compensation incomplete: .*left as it is/)
+    expect(getPost(store, blogId, 'tool')).toMatchObject({ title: 'Newer', status: 'draft' })
+  }
+
+  it('an unpublish that fails and stays a draft leaves no public file', () => {
+    failToUnpublish()
+    expectNoFiles()
+  })
+
+  it('retrying an unpublish removes files its first try could not', () => {
+    vi.spyOn(renderer, 'removePostFiles').mockImplementationOnce(() => {
+      throw new Error('disk')
+    })
+    failToUnpublish()
+    expect(existsSync(join(outDir, blogId, 'tool/index.html'))).toBe(true)
+    unpublish()
+    expectNoFiles()
+  })
+
+  it('a render already under way never brings back a post whose delete failed to render', () => {
+    let paused = false
+    const slow = createRenderer({
+      store: other,
+      outputDir: outDir,
+      baseUrl: 'https://b.example',
+      trustedAttachment: () => null,
+      postprocessHtml: (html) => {
+        if (!paused) {
+          paused = true
+          vi.spyOn(renderer, 'renderBlog').mockImplementationOnce(() => {
+            throw new Error('synthetic')
+          })
+          expect(remove).toThrow(/^synthetic$/)
+          expectNoFiles()
+        }
+        return html
+      },
+    })
+    slow.renderBlogPosts(blogId)
+    expect(paused).toBe(true)
+    expectNoFiles()
+  })
+
+  it.each<[string, () => unknown]>([
+    ['an unpublish', unpublish],
+    ['a delete', remove],
+  ])('the file cleanup of %s spares a replacement published meanwhile', (_, write) => {
+    vi.spyOn(renderer, 'renderBlogPosts').mockImplementationOnce(replace)
+    write()
+    expectApprovedIntact()
+  })
+
+  it.each<[string, () => unknown]>([
+    ['an unpublish', unpublish],
+    ['a delete', remove],
+    [
+      'a failed publish',
+      () => {
+        unpublish()
+        vi.spyOn(renderer, 'renderBlog').mockImplementationOnce(() => {
+          throw new Error('synthetic')
+        })
+        const publish = () => updatePost(store, renderer, blogId, 'tool', { status: 'published' })
+        expect(publish).toThrow(/^synthetic$/)
+      },
+    ],
+  ])('no replacement can be published during the file cleanup of %s', (_, write) => {
+    other.db.pragma('busy_timeout = 0')
+    const expectLocked = () => {
+      expect(replace).toThrow(expect.objectContaining({ code: 'SQLITE_BUSY' }))
+    }
+    const html = vi.spyOn(renderer, 'removePostFiles').mockImplementation(expectLocked)
+    const markdown = vi.spyOn(renderer, 'deletePostMarkdown').mockImplementation(expectLocked)
+    write()
+    expect(html).toHaveBeenCalled()
+    expect(markdown).toHaveBeenCalled()
+  })
+
+  it.each([
+    ['a target that has left the group since', { translationOf: null }],
+    ['the language its target was given since', { language: 'fr' }],
+  ])('undoing an adoption spares %s', (_, patch) => {
+    let approved: Post | undefined
+    vi.spyOn(renderer, 'renderBlog').mockImplementationOnce(() => {
+      approved = updatePost(other, otherRenderer, blogId, 'tool', patch).post
+      approvedId = oldId
+      throw new Error('synthetic')
+    })
+    expect(() =>
+      createPost(store, renderer, blogId, {
+        title: 'Werkzeug',
+        body: 'b',
+        language: 'de',
+        translationOf: 'tool',
+      }),
+    ).toThrow(/^synthetic$/)
+    expect(getPost(store, blogId, 'tool')).toEqual({ ...approved, translationGroup: undefined })
+  })
+
+  const HOUR = 3_600_000
+  const dueAt = new Date(Date.now() + HOUR).toISOString()
+  const later = new Date(Date.now() + 48 * HOUR).toISOString()
+  const now = new Date(Date.now() + 2 * HOUR)
+
+  describe('a patch meant for a draft', () => {
+    const cancel = { publishAt: null, body: 'Private.' }
+    const timer = () => {
+      expect(publishDuePosts(other, () => otherRenderer, { now }).published).toHaveLength(1)
+    }
+    const schedule = () => {
+      updatePost(other, otherRenderer, blogId, 'tool', { publishAt: dueAt })
+    }
+    /** Runs `change` while the patch finishes a pending fact render. */
+    const duringFactRender = (change: () => void) => {
+      setFact(store, renderer, blogId, 'price', { value: '$1' })
+      createPost(store, renderer, blogId, { title: 'Pricing', body: 'Costs {{fact:price}}.' })
+      store.db
+        .prepare('INSERT INTO fact_renders_pending (blog_id, since) VALUES (?, ?)')
+        .run(blogId, new Date().toISOString())
+      vi.spyOn(renderer, 'renderBlogPosts').mockImplementationOnce(change)
+    }
+
+    /** Sends `patch` while `change` happens, and expects only `change` to land. */
+    const expectRefused = (
+      patch: PostPatchInput,
+      during: (change: () => void) => void,
+      change: () => void,
+      rendersAttachments = true,
+    ) => {
+      let newer: Post | undefined
+      during(() => {
+        change()
+        newer = getPost(other, blogId, 'tool')
+      })
+      const using = rendersAttachments ? renderer : { ...renderer, rendersAttachments }
+      expect(() => updatePost(store, using, blogId, 'tool', patch)).toThrow(
+        expect.objectContaining({ code: 'POST_NOT_FOUND' }),
+      )
+      expect(newer).toBeDefined()
+      expect(getPost(store, blogId, 'tool')).toEqual(newer)
+    }
+
+    it.each([
+      { when: 'before the write', during: beforeWrite, rendersAttachments: true },
+      { when: 'before it, without attachments', during: beforeWrite, rendersAttachments: false },
+      { when: 'during a fact render', during: duringFactRender, rendersAttachments: true },
+    ])('never edits the post the timer published $when', ({ during, rendersAttachments }) => {
+      updatePost(store, renderer, blogId, 'tool', { status: 'draft', publishAt: dueAt })
+      expectRefused(cancel, during, timer, rendersAttachments)
+      for (const file of ['tool/index.html', 'tool.md']) {
+        const content = readFileSync(join(outDir, blogId, file), 'utf8')
+        expect(content, file).toContain('Old.')
+        expect(content, file).not.toContain('Private.')
+      }
+    })
+
+    it('never publishes a replacement draft under the same slug', () => {
+      unpublish()
+      expectRefused({ status: 'published' }, duringFactRender, () => {
+        other.db.prepare('DELETE FROM posts WHERE id = ?').run(oldId)
+        createPost(other, otherRenderer, blogId, {
+          title: 'Replacement',
+          slug: 'tool',
+          body: 'Private.',
+          status: 'draft',
+        })
+      })
+    })
+
+    it('never rides on a schedule set since', () => {
+      unpublish()
+      expectRefused({ body: 'Private.' }, beforeWrite, schedule)
+    })
+
+    it('still takes the post down when it says status "draft"', () => {
+      updatePost(store, renderer, blogId, 'tool', { status: 'draft', publishAt: dueAt })
+      beforeWrite(timer)
+      updatePost(store, renderer, blogId, 'tool', { ...cancel, status: 'draft' })
+      const post = getPost(store, blogId, 'tool')
+      expect(post).toMatchObject({ body: 'Private.', status: 'draft', publishedAt: null })
+      expectNoFiles()
+    })
+  })
+
+  describe.each<[string, () => Post]>([
+    [
+      'rescheduled',
+      () => {
+        const patch = { status: 'draft', publishAt: later } as const
+        return updatePost(other, otherRenderer, blogId, 'tool', patch).post
+      },
+    ],
+    [
+      // The same time, so only the post ID tells the two apart.
+      'replaced by a post due at the same time',
+      () => {
+        other.db.prepare('DELETE FROM posts WHERE id = ?').run(oldId)
+        const input = { title: 'New', slug: 'tool', body: 'New.', publishAt: dueAt }
+        return createPost(other, otherRenderer, blogId, input).post
+      },
+    ],
+  ])('a due post %s during the run', (_, change) => {
+    let changed: Post | undefined
+
+    beforeEach(() => {
+      updatePost(store, renderer, blogId, 'tool', { status: 'draft', publishAt: dueAt })
+      changed = undefined
+    })
+
+    it.each([
+      { when: 'before it is loaded', loaded: false, rendersAttachments: true },
+      { when: 'before its write', loaded: true, rendersAttachments: true },
+      { when: 'before its write, without attachments', loaded: true, rendersAttachments: false },
+    ])('stays as it is: $when', ({ loaded, rendersAttachments }) => {
+      const apply = () => {
+        changed = change()
+      }
+      if (loaded) beforeWrite(apply)
+      const rendererFor = () => {
+        if (!loaded) apply()
+        return { ...renderer, rendersAttachments }
+      }
+      const result = publishDuePosts(store, rendererFor, { now })
+      expect(result).toEqual({ published: [], failed: [], rescheduled: [] })
+      expect(changed).toBeDefined()
+      expect(getPost(store, blogId, 'tool')).toEqual(changed)
+      expect(existsSync(join(outDir, blogId, 'tool/index.html'))).toBe(false)
+    })
+
+    it('keeps its schedule when the publish then fails', () => {
+      vi.spyOn(console, 'error').mockImplementation(() => {})
+      vi.spyOn(renderer, 'renderBlog').mockImplementationOnce(() => {
+        changed = change()
+        throw new Error('synthetic')
+      })
+      expect(publishDuePosts(store, () => renderer, { now }).failed).toHaveLength(1)
+      expect(changed).toBeDefined()
+      expect(getPost(store, blogId, 'tool')).toEqual(changed)
+    })
   })
 })

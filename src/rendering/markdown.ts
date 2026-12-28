@@ -31,7 +31,10 @@ import { Marked, type MarkedExtension, type Token, type Tokens } from 'marked'
 // (the marked `html` renderer override still drops the tags themselves).
 // We accept this trade-off for v1; authors who want HTML examples should
 // use fenced code blocks, which are the idiomatic form and preserved.
-function stripDangerousBlocks(md: string): string {
+//
+// Removal joins the text on either side, so it can open or close a Markdown
+// block (see articleForTwin in fallback.ts).
+export function stripDangerousBlocks(md: string): string {
   const parts = md.split(/(```[\s\S]*?```|~~~[\s\S]*?~~~|`[^`\n]*`)/g)
   for (let i = 0; i < parts.length; i += 2) {
     parts[i] = parts[i]

@@ -2,14 +2,18 @@ import {
   chmodSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   rmSync,
   readFileSync,
   existsSync,
+  statSync,
   writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import Database from 'better-sqlite3'
+import { Marked } from 'marked'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { escapeHtml, render } from '../src/rendering/templates.js'
 import {
   formatDate,
@@ -19,12 +23,19 @@ import {
   renderCoverImage,
   renderParentSiteLink,
   createRenderer,
+  type MutationRenderer,
+  type RendererConfig,
 } from '../src/rendering/generator.js'
+import { renderFallback, type TrustedAttachment } from '../src/rendering/fallback.js'
 import { renderMarkdown } from '../src/rendering/markdown.js'
 import { createStore, type Store } from '../src/db/store.js'
 import { createBlog } from '../src/blogs.js'
+import { setFact } from '../src/facts.js'
+import { currentArticleRevision, renderedArticleRevision } from '../src/interactive/drafts.js'
 import { uploadMedia, uploadMediaWithVariants } from '../src/media.js'
-import { createPost } from '../src/posts.js'
+import { mapErrorToEnvelope } from '../src/envelope.js'
+import { createPost, deletePost, getPost, listPosts, updatePost } from '../src/posts.js'
+import { publishDuePosts } from '../src/schedule.js'
 import type { Blog, Post } from '../src/schema/index.js'
 import { noisePhoto } from './noise-image.js'
 
@@ -1088,6 +1099,727 @@ describe('createRenderer — smaller copies of uploaded images', () => {
       const html = read(mine, 'hello', 'index.html')
       expect(html).not.toContain('<picture')
       for (const u of urls) expect(html).toContain(`<img src="${u}" alt="i">`)
+    }
+  })
+})
+
+describe('createRenderer — trusted interactive attachment', () => {
+  // A number no output holds for any other reason.
+  const PROGRAM_MARKER = '987654321'
+  const versionId = `sha256:${'0123456789abcdef'.repeat(4)}`
+  // Synthetic, with markup and a link in the author's text.
+  const trusted: TrustedAttachment = {
+    versionId,
+    attachment: {
+      version: 1,
+      title: '<img src=x onerror=alert(1)> https://evil.test',
+      summary: 'Compare [two](https://evil.test) plans. ]]></p><script>x</script>',
+      asOf: '2026-12-01',
+      assumptions: ['Made-up `prices`.', '# Rounded to whole cents.'],
+      inputs: [{ label: 'Seats | *x*', unit: 'seats', min: 1, max: 600, step: 1, initial: 100 }],
+      outputs: [{ label: 'Difference', unit: 'USD', view: 'number', decimals: 2 }],
+      diagram: {
+        nodes: [
+          { label: 'Waiting', x: 0, y: 0, output: 0 },
+          { label: 'Total', x: 1, y: 0, output: 0 },
+        ],
+        edges: [{ from: 1, to: 0 }],
+      },
+      // Doesn't give the example values, which rendering never checks.
+      program: `add x0 ${PROGRAM_MARKER}\nreturn r0`,
+      examples: [
+        { xs: [100], ys: [-5] },
+        { xs: [600], ys: [1500] },
+      ],
+    },
+  }
+
+  let dir: string
+  let store: Store
+  let blogId: string
+
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'slopit-'))
+    store = createStore({ dbPath: join(dir, 'test.db') })
+    blogId = createBlog(store, { name: 'tools' }).blog.id
+    const seed = createRenderer({ store, outputDir: join(dir, 'seed'), baseUrl: 'https://b.test' })
+    setFact(store, seed, blogId, 'price', { value: '$5' })
+    for (const post of [
+      { slug: 'tool', body: '## Claim\n\nThe article.' },
+      { slug: 'fact', body: 'It costs {{fact:price}}.' },
+      { slug: 'hello', body: 'Hello.' },
+      { slug: 'hallo', body: 'Hallo.', translationOf: 'hello', language: 'de' },
+      { slug: 'draft', body: 'Not live.', status: 'draft' as const },
+      { slug: 'entwurf', body: 'Privat.', language: 'de', status: 'draft' as const },
+    ]) {
+      createPost(store, seed, blogId, { title: `Post ${post.slug}`, ...post })
+    }
+  })
+
+  afterEach(() => {
+    store.close()
+    rmSync(dir, { recursive: true, force: true })
+  })
+
+  /** Every file of a full render of the blog, by path. */
+  const renderAll = (name: string, config: Partial<RendererConfig> = {}) => {
+    const outputDir = join(dir, name)
+    const r = createRenderer({ store, outputDir, baseUrl: 'https://b.test', ...config })
+    for (const slug of ['tool', 'fact', 'hello', 'hallo', 'draft']) {
+      r.renderPost(blogId, getPost(store, blogId, slug))
+    }
+    r.renderBlog(blogId)
+    r.renderBlogPosts(blogId)
+    return filesIn(name)
+  }
+  const filesIn = (name: string) => {
+    const root = join(dir, name, blogId)
+    const paths = readdirSync(root, { recursive: true, encoding: 'utf8' })
+    return new Map(
+      paths
+        .filter((p) => statSync(join(root, p)).isFile())
+        .map((p) => [p, readFileSync(join(root, p), 'utf8')]),
+    )
+  }
+  const text = (html: string) => html.replace(/<[^>]*>/g, '')
+  const rows = (html: string) =>
+    [...html.matchAll(/<tr>([\s\S]*?)<\/tr>/g)].map(([, row]) =>
+      [...row.matchAll(/<t[hd][^>]*>(.*?)<\/t[hd]>/g)].map(([, cell]) => text(cell)),
+    )
+  /** The Markdown table numbers every row; the page only does when names are unclear. */
+  const unnumbered = (table: string[][]) =>
+    table.map(([name, ...values]) => [name.replace(/^(?:In|Out)put \d+: /, ''), ...values])
+  const items = (html: string) =>
+    [...html.matchAll(/<li>(.*?)<\/li>/g)].map(([, item]) => text(item))
+  const sectionOf = (page: string) =>
+    /<section(?=[^>]*\sclass="tool-fallback")[^>]*>[\s\S]*?<\/section>/.exec(page)![0]
+  /** For comparing files where only the amount of whitespace may differ. */
+  const squash = (content: string) => content.replace(/\s+/g, ' ')
+  const plainMarked = new Marked()
+  /** Another site's reader: unlike ours, it removes nothing before parsing. */
+  const readAsWritten = (md: string) => plainMarked.parse(md, { async: false })
+  /** A whole `.md` twin below its frontmatter, read by a real parser. */
+  const article = (md: string, read: (md: string) => string = renderMarkdown) =>
+    read(md.slice(md.indexOf('\n---\n') + 5))
+
+  it('adds only its static view, to that post alone, and never the program', () => {
+    const plain = renderAll('plain')
+    const asked = new Set<string>()
+    const withTool = renderAll('tool', {
+      // Says yes to everything: which posts may carry one is core's rule.
+      trustedAttachment: (post) => {
+        asked.add(post.slug)
+        return trusted
+      },
+    })
+    expect([...asked]).toEqual(['tool'])
+    expect([...withTool.keys()].sort()).toEqual([...plain.keys()].sort())
+    const changed = [...withTool.keys()].filter((p) => withTool.get(p) !== plain.get(p)).sort()
+    expect(changed).toEqual(['feed.xml', 'lang/en/feed.xml', 'tool.md', 'tool/index.html'])
+    for (const [path, content] of withTool) expect(content, path).not.toContain(PROGRAM_MARKER)
+
+    // Page: one section, and nothing else on it moved (no script, no asset).
+    const page = withTool.get('tool/index.html')!
+    const section = sectionOf(page)
+    expect(squash(page.replace(section, ''))).toBe(squash(plain.get('tool/index.html')!))
+    expect(section).not.toMatch(/<(script|img|a|link|style|iframe)\b/)
+    expect(section).toContain('&lt;img src=x onerror=alert(1)&gt;')
+    // The launch script locates a heading and checks the displayed version.
+    expect(section).toMatch(/<h3\b/)
+    expect(
+      /<details class="tool-version">.*?<code>([^<]*)<\/code><\/details>\s*<\/section>$/.exec(
+        section,
+      )?.[1],
+    ).toBe(versionId)
+    // The theme scrolls this box sideways on a narrow screen, so the
+    // keyboard must reach it.
+    const tableParent = /<div\b([^>]*)>\s*<table\b/.exec(section)?.[1]
+    expect(tableParent).toMatch(/\sclass\s*=\s*"(?:[^"]*\s)?table-scroll[\s"]/)
+    expect(tableParent).toMatch(/\stabindex\s*=\s*"0"/)
+
+    // Twin: the article as before, then the same content.
+    const md = withTool.get('tool.md')!
+    expect(md.startsWith(plain.get('tool.md')!)).toBe(true)
+    const twin = article(md)
+    expect(twin).not.toMatch(/<(script|img|a|h1|code|em)\b/)
+    expect(twin).toContain(versionId)
+    expect(rows(section)).toEqual([
+      ['Quantity', 'Example 1 (starting values)', 'Example 2'],
+      ['Seats | *x* (seats)', '100', '600'],
+      ['Difference (USD)', '-0.05', '15.00'],
+    ])
+    expect(rows(twin).map(([name]) => name)).toEqual([
+      'Quantity',
+      'Input 1: Seats | *x* (seats)',
+      'Output 1: Difference (USD)',
+    ])
+    expect(unnumbered(rows(twin))).toEqual(rows(section))
+    expect(items(section)).toContain('From point 2 to point 1: Total to Waiting')
+    expect(items(twin)).toEqual(items(section))
+
+    // Feeds: one paragraph with no markup and no link in it.
+    for (const path of ['feed.xml', 'lang/en/feed.xml']) {
+      const feed = withTool.get(path)!
+      const line = /<p>[^<]*\(Publisher assumptions as of 2026-12-01\)<\/p>/.exec(feed)![0]
+      expect(squash(feed.replace(line, '')), path).toBe(squash(plain.get(path)!))
+      expect(line, path).not.toContain('://')
+    }
+  })
+
+  const setBody = (body: string) => {
+    const idle = createRenderer({ store, outputDir: join(dir, 'idle'), baseUrl: 'https://b.test' })
+    updatePost(store, idle, blogId, 'tool', { body })
+  }
+
+  it('renders the stored post, never an earlier copy or one taken down since', () => {
+    const retained = getPost(store, blogId, 'tool')
+    setBody('The new article.')
+    const approved = currentArticleRevision(store, blogId, retained.id)
+    // Looks only at the stored post, so core must not use the older copy.
+    const trustedAttachment = (post: Post) =>
+      currentArticleRevision(store, post.blogId, post.id) === approved ? trusted : null
+    const r = createRenderer({
+      store,
+      outputDir: join(dir, 'stale'),
+      baseUrl: 'https://b.test',
+      trustedAttachment,
+    })
+    const fresh = renderAll('fresh', { trustedAttachment })
+    r.renderPost(blogId, retained)
+    r.renderPostMarkdown(blogId, retained)
+    for (const path of ['tool/index.html', 'tool.md', 'feed.xml']) {
+      const content = filesIn('stale').get(path)
+      expect(content, path).toBe(fresh.get(path))
+      expect(content, path).toContain('The new article.')
+      expect(content, path).toContain('ssumptions as of')
+    }
+
+    updatePost(store, r, blogId, 'tool', { status: 'draft' })
+    r.renderPost(blogId, retained)
+    r.renderPostMarkdown(blogId, retained)
+    expect(filesIn('stale').has('tool/index.html')).toBe(false)
+    expect(filesIn('stale').has('tool.md')).toBe(false)
+  })
+
+  const newer = { ...trusted, versionId: `sha256:${'f'.repeat(64)}` }
+  it.each<[string, TrustedAttachment | null, string?]>([
+    ['another version is approved', newer],
+    ['the tool is withdrawn', null],
+    ['the post is edited and approved again', newer, 'The new article.'],
+  ])('a render overtaken by a newer one leaves nothing stale: %s', (_, next, body) => {
+    // The page, its twin, feed.xml and lang/en/feed.xml ask in turn. Each
+    // time, one of them holds its old answer while another connection
+    // renders the change in full.
+    for (let pause = 1; pause <= 4; pause++) {
+      let approved: TrustedAttachment | null = trusted
+      const resolve = () => approved
+      setBody('The article.')
+      renderAll('live', { trustedAttachment: resolve })
+
+      let asked = 0
+      const overtaken = liveRenderer(() => {
+        const answer = approved
+        if (++asked === pause) {
+          if (body !== undefined) setBody(body)
+          approved = next
+          const other = createStore({ dbPath: join(dir, 'test.db') })
+          renderAll('live', { store: other, trustedAttachment: resolve })
+          other.close()
+        }
+        return answer
+      })
+      overtaken.renderPost(blogId, getPost(store, blogId, 'tool'))
+      expect(asked, `paused at ${pause}`).toBeGreaterThanOrEqual(pause)
+      expect(filesIn('live'), `paused at ${pause}`).toEqual(
+        renderAll('fresh', { trustedAttachment: resolve }),
+      )
+    }
+  })
+
+  it.each<[string, (other: Store, r: MutationRenderer) => unknown]>([
+    // Another process commits the deletion first and redraws the blog after it.
+    ['only its row', (other) => other.db.prepare("DELETE FROM posts WHERE slug = 'tool'").run()],
+    ['its row and files', (other, r) => deletePost(other, r, blogId, 'tool')],
+  ])('a sibling deleted mid-render does not cancel a scheduled post: %s', (_, remove) => {
+    const trustedAttachment = (post: Post) => (post.slug === 'tool' ? trusted : null)
+    renderAll('live', { trustedAttachment })
+    const config = { outputDir: join(dir, 'live'), baseUrl: 'https://b.test', trustedAttachment }
+    let deleted = false
+    const r = createRenderer({
+      ...config,
+      store,
+      // Like the hosted hook: looks up the post of a page that shows a tool.
+      postprocessHtml: (html, id) => {
+        if (!html.includes(versionId)) return html
+        if (!deleted) {
+          deleted = true
+          const other = createStore({ dbPath: join(dir, 'test.db') })
+          remove(other, createRenderer({ ...config, store: other }))
+          other.close()
+        }
+        getPost(store, id, 'tool')
+        return html
+      },
+    })
+    const hour = 3_600_000
+    createPost(store, r, blogId, {
+      title: 'Later',
+      slug: 'later',
+      body: 'Soon.',
+      publishAt: new Date(Date.now() + hour).toISOString(),
+    })
+
+    const result = publishDuePosts(store, () => r, { now: new Date(Date.now() + 2 * hour) })
+    expect(deleted).toBe(true)
+    expect(result).toEqual({ published: [{ blogId, slug: 'later' }], failed: [], rescheduled: [] })
+    expect(getPost(store, blogId, 'later').status).toBe('published')
+    const hello = filesIn('live').get('hello/index.html')
+    expect(hello).toContain('../later/')
+    expect(hello).not.toContain('../tool/')
+  })
+
+  it.each([
+    ['at once when nothing changed', false, 1],
+    ['after a few tries when the posts keep changing', true, 4],
+  ])('a real page error is thrown %s', (_, changing, tries) => {
+    let calls = 0
+    const r = createRenderer({
+      store,
+      outputDir: join(dir, 'broken'),
+      baseUrl: 'https://b.test',
+      trustedAttachment: () => null,
+      postprocessHtml: () => {
+        calls++
+        if (changing) {
+          store.db.prepare("UPDATE posts SET title = ? WHERE slug = 'hello'").run(`Title ${calls}`)
+        }
+        throw new Error('broken page')
+      },
+    })
+    expect(() => r.renderBlog(blogId)).toThrow(/^broken page$/)
+    expect(calls).toBe(tries)
+    expect(existsSync(join(dir, 'broken'))).toBe(false)
+  })
+
+  it('gives a revision only to an exact copy of the stored post', () => {
+    const post = getPost(store, blogId, 'tool')
+    const current = currentArticleRevision(store, blogId, post.id)
+    expect(current).not.toBeNull()
+    expect(renderedArticleRevision(store, post)).toBe(current)
+    const changes: Partial<Post>[] = [
+      { title: 'Other' },
+      { body: 'Other.' },
+      { slug: 'other' },
+      { tags: ['other'] },
+      { author: 'Other' },
+      { publishedAt: '2020-01-01T00:00:00.000Z' },
+      { updatedAt: '2020-01-01T00:00:00.000Z' },
+    ]
+    for (const change of changes) {
+      const copy = { ...post, ...change }
+      expect(renderedArticleRevision(store, copy), JSON.stringify(change)).toBeNull()
+    }
+  })
+
+  // An open fence or HTML block runs to the end of the file, so it would take
+  // the view in. Closing one that isn't open would start a fence or add text.
+  // Each row: the body, what must close it, and the text the twin carries when
+  // that is not the body itself.
+  it.each<[string, string, string, string?]>([
+    ['an open backtick fence', 'Run:\n\n```js\nconst a = 1', '\n```'],
+    ['an open tilde fence holding shorter and other fences', '~~~~\n~~~\n```\ncode', '\n~~~~'],
+    ['a closed fence', '```\ncode\n```', ''],
+    ['an open fence inside a list item', '- ```\n  code', ''],
+    ['an open comment', 'Text.\n<!-- a note\n\nmore', '\n-->'],
+    ['a closed comment', 'Text.\n\n<!-- a note -->', ''],
+    ['an open pre tag', 'Text.\n\n<PRE class="a">\none\n\ntwo', '\n</PRE>'],
+    ['an open processing instruction', 'Text.\n\n<?php echo 1', '\n?>'],
+    ['an open CDATA section', 'Text.\n\n<![CDATA[ a', '\n]]>'],
+    ['an open declaration', 'Text.\n\n<!DOCTYPE html', '\n>'],
+    ['a style block on its own', 'Hi.\n\n<style>a{}</style>\n\n```\ncode', '\n```'],
+    // Open only for our own renderer, once it has removed the style block.
+    ['a tilde fence around a style block', 'Hi.\n\n~<style></style>~~', '\n~~~', 'Hi.\n\n~~~'],
+    ['the same, before more tildes', '~<style></style>~~\n\na ~~~ b', '\n~~~', '~~~\n\na ~~~ b'],
+    ['a backtick fence around one', '``<style></style>`js\ncode', '\n```', '```js\ncode'],
+    ['a comment around one', '<!-<style></style>- a note', '\n-->', '<!-- a note'],
+    // The reverse: our renderer removes the iframe with the fence inside it.
+    ['a fence open only as written', 'Hi.\n\n<iframe>\n\n~~~\n</iframe>', '', 'Hi.\n\n'],
+  ])('its Markdown view stays outside the last block: %s', (_, body, end, kept = body) => {
+    setBody(body)
+    const plainMd = renderAll('plain').get('tool.md')!
+    expect(plainMd.endsWith(`\n\n${body}\n`)).toBe(true)
+    const frontmatter = plainMd.slice(0, -`${body}\n`.length)
+
+    const withTool = renderAll('tool', { trustedAttachment: () => trusted })
+    const section = sectionOf(withTool.get('tool/index.html')!)
+    const md = withTool.get('tool.md')!
+    // Nothing else is added: the view's own heading comes next.
+    expect(md.startsWith(`${frontmatter}${kept}${end}\n\n## `)).toBe(true)
+    for (const read of [renderMarkdown, readAsWritten]) {
+      const twin = article(md, read)
+      // Without the final newline: marked drops it after an HTML block when a
+      // blank line follows, and between blocks it shows nothing.
+      expect(twin.startsWith(read(`${kept}\n`).trimEnd())).toBe(true)
+      const view = twin.slice(twin.lastIndexOf('<h2'))
+      expect(view).not.toContain('<code')
+      expect(view).toContain(versionId)
+      expect(unnumbered(rows(view))).toEqual(rows(section))
+      expect(items(view)).toEqual(items(section))
+    }
+    // Our reader sees the article as on the page, then the view at once.
+    expect(article(md).slice(article(plainMd).length)).toMatch(/^<h2\b/)
+  })
+
+  it.each([
+    // `</style>` would pair with the one in the code and drop the fence's end.
+    ['the closing tag reopens a fence', '~~~~\n~~~\n<style>\n~~~~\n\n<style>\na'],
+    // Without the inner script, the outer pieces spell a working one.
+    [
+      'the removal builds a script tag',
+      '<iframe>\n\n~~~\n</iframe><scr<script></script>ipt>x</script>',
+    ],
+  ])('refuses a body no twin can carry, before writing the page: %s', (_, body) => {
+    setBody(body)
+    const outputDir = join(dir, 'refused')
+    const r = createRenderer({
+      store,
+      outputDir,
+      baseUrl: 'https://b.test',
+      trustedAttachment: () => trusted,
+    })
+    expect(() => r.renderPost(blogId, getPost(store, blogId, 'tool'))).toThrow(
+      /Close every code fence and HTML tag/,
+    )
+    expect(existsSync(join(outputDir, blogId, 'tool', 'index.html'))).toBe(false)
+    expect(existsSync(join(outputDir, blogId, 'tool.md'))).toBe(false)
+  })
+
+  /** Writes to the files `renderAll('live')` made. */
+  const liveRenderer = (trustedAttachment: RendererConfig['trustedAttachment']) =>
+    createRenderer({
+      store,
+      outputDir: join(dir, 'live'),
+      baseUrl: 'https://b.test',
+      trustedAttachment,
+    })
+
+  // The tool is stopped, but the files still show it.
+  it('a translation takes a stopped tool off every output of its target, even one that fails', () => {
+    const plain = renderAll('plain')
+    const plainMd = plain.get('tool.md')
+    const before = renderAll('live', { trustedAttachment: () => trusted })
+    expect(before.get('tool.md')).toContain(versionId)
+    const r = liveRenderer(() => null)
+    const translate = () =>
+      createPost(store, r, blogId, {
+        title: 'Werkzeug',
+        slug: 'werkzeug',
+        body: 'Der Artikel.',
+        translationOf: 'tool',
+        language: 'de',
+      })
+
+    // Fails at the last step, once every page is already written as a group's.
+    let atFailure = new Map<string, string>()
+    vi.spyOn(r, 'pruneLanguageHomes').mockImplementationOnce(() => {
+      atFailure = filesIn('live')
+      throw new Error('synthetic')
+    })
+    expect(translate).toThrow(/^synthetic$/)
+    expect(atFailure.get('tool.md')).toBe(plainMd)
+    expect(filesIn('live')).toEqual(plain)
+
+    translate()
+    const after = filesIn('live')
+    expect(after.get('tool.md')).toBe(plainMd)
+    for (const [path, content] of after) {
+      expect(content, path).not.toContain(versionId)
+      expect(content, path).not.toContain('Publisher assumptions')
+    }
+  })
+
+  const german = { title: 'Werkzeug', slug: 'werkzeug', body: 'Der Artikel.', language: 'de' }
+
+  it.each<[string, (r: MutationRenderer) => unknown]>([
+    [
+      'created as a draft',
+      (r) => createPost(store, r, blogId, { ...german, translationOf: 'tool', status: 'draft' }),
+    ],
+    [
+      'scheduled',
+      (r) =>
+        createPost(store, r, blogId, {
+          ...german,
+          translationOf: 'tool',
+          publishAt: new Date(Date.now() + 86_400_000).toISOString(),
+        }),
+    ],
+    [
+      'an existing draft linked later',
+      (r) => updatePost(store, r, blogId, 'entwurf', { translationOf: 'tool' }),
+    ],
+  ])('so does an unpublished translation, which stays private: %s', (_, translate) => {
+    const plain = renderAll('plain')
+    const renderWithTool = () => renderAll('live', { trustedAttachment: () => trusted })
+    const before = renderWithTool()
+    const r = liveRenderer(() => null)
+
+    // Every read between the adoption and the first render fails in turn,
+    // however many there are and in whatever order. The rows must go back
+    // too, or the files left as they were are stale. Adoption is seen in the
+    // target's row, not in the SQL that writes it. The last round runs out of
+    // reads and fails the render instead, which ends the loop.
+    const posts = () =>
+      (['published', 'draft'] as const).map((status) => listPosts(store, blogId, { status }))
+    const postsBefore = posts()
+    const prepare = store.db.prepare.bind(store.db)
+    const targetGroup = prepare("SELECT translation_group FROM posts WHERE slug = 'tool'").pluck()
+    let failedReads = 0
+    let rendering = false
+    while (!rendering) {
+      let left = failedReads + 1
+      let failedAt = 'the first render'
+      const beforeRead = (sql: string) => {
+        if (rendering || targetGroup.get() === null || --left !== 0) return
+        failedReads++
+        failedAt = sql
+        throw new Error('synthetic')
+      }
+      const prepareSpy = vi.spyOn(store.db, 'prepare').mockImplementation((sql: string) => {
+        const statement = prepare(sql)
+        const get = statement.get.bind(statement)
+        const all = statement.all.bind(statement)
+        statement.get = (...args) => {
+          beforeRead(sql)
+          return get(...args)
+        }
+        statement.all = (...args) => {
+          beforeRead(sql)
+          return all(...args)
+        }
+        return statement
+      })
+      const renderSpy = vi.spyOn(r, 'renderPost').mockImplementationOnce(() => {
+        rendering = true
+        throw new Error('synthetic')
+      })
+      expect(() => translate(r), `after ${failedReads} failed reads`).toThrow(/^synthetic$/)
+      prepareSpy.mockRestore()
+      renderSpy.mockRestore()
+      expect(posts(), `rows after a failure at: ${failedAt}`).toEqual(postsBefore)
+      // A failed read touches no file. A failed render redraws them all.
+      expect(filesIn('live'), `files after a failure at: ${failedAt}`).toEqual(
+        rendering ? plain : before,
+      )
+    }
+    expect(failedReads, 'reads failed after the adoption').toBeGreaterThan(0)
+
+    // Fails once the target's page, twin and feeds are already rewritten.
+    renderWithTool()
+    const renderPost = r.renderPost.bind(r)
+    let atFailure = new Map<string, string>()
+    vi.spyOn(r, 'renderPost').mockImplementationOnce((id, post) => {
+      renderPost(id, post)
+      atFailure = filesIn('live')
+      throw new Error('synthetic')
+    })
+    expect(() => translate(r)).toThrow(/^synthetic$/)
+    expect(atFailure).toEqual(plain)
+    expect(filesIn('live')).toEqual(plain)
+
+    // The same files as a blog with no tool: nothing of the draft's.
+    renderWithTool()
+    translate(r)
+    expect(filesIn('live')).toEqual(plain)
+  })
+
+  it.each<[string, (r: MutationRenderer) => unknown]>([
+    [
+      'an ordinary edit',
+      (r) => updatePost(store, r, blogId, 'tool', { body: 'New.', status: 'published' }),
+    ],
+    [
+      'joining a translation group',
+      (r) => updatePost(store, r, blogId, 'tool', { translationOf: 'hello', language: 'fr' }),
+    ],
+    [
+      'a published translation',
+      (r) => createPost(store, r, blogId, { ...german, translationOf: 'tool' }),
+    ],
+    [
+      'a draft translation',
+      (r) => createPost(store, r, blogId, { ...german, translationOf: 'tool', status: 'draft' }),
+    ],
+    [
+      'a draft linked to it',
+      (r) => updatePost(store, r, blogId, 'entwurf', { translationOf: 'tool' }),
+    ],
+  ])('an active tool refuses %s until its owner stops it', (_, write) => {
+    let active = true
+    const resolve = () => (active ? trusted : null)
+    const files = renderAll('live', { trustedAttachment: resolve })
+    const r = liveRenderer(resolve)
+    const postRows = () => store.db.prepare('SELECT * FROM posts ORDER BY id').all()
+    const rowsBefore = postRows()
+
+    let refusal: unknown
+    try {
+      write(r)
+    } catch (e) {
+      refusal = mapErrorToEnvelope(e)
+    }
+    expect(refusal).toMatchObject({
+      code: 'INTERACTIVE_TOOL_ACTIVE',
+      statusHint: 409,
+      details: { slug: 'tool' },
+    })
+    expect(postRows()).toEqual(rowsBefore)
+    expect(filesIn('live')).toEqual(files)
+
+    active = false
+    write(r)
+    expect(postRows()).not.toEqual(rowsBefore)
+    for (const [path, content] of filesIn('live')) {
+      expect(content, path).not.toContain(versionId)
+      expect(content, path).not.toContain('Publisher assumptions')
+    }
+  })
+
+  it.each<[string, (r: MutationRenderer) => unknown]>([
+    ['unpublishing', (r) => updatePost(store, r, blogId, 'tool', { status: 'draft' })],
+    ['deleting', (r) => deletePost(store, r, blogId, 'tool')],
+  ])('an active tool never blocks %s its post, or work on other posts', (_, takeDown) => {
+    renderAll('live', { trustedAttachment: () => trusted })
+    const r = liveRenderer(() => trusted)
+    updatePost(store, r, blogId, 'hello', { title: 'Hi' })
+    updatePost(store, r, blogId, 'draft', { body: 'Still not live.' })
+    expect(filesIn('live').get('tool.md')).toContain(versionId)
+
+    takeDown(r)
+    const files = filesIn('live')
+    expect(files.has('tool/index.html')).toBe(false)
+    expect(files.has('tool.md')).toBe(false)
+    for (const [path, content] of files) {
+      expect(content, path).not.toContain('Publisher assumptions')
+    }
+  })
+
+  it('no other connection can approve a tool between the check and the write', () => {
+    const other = new Database(join(dir, 'test.db'), { timeout: 0 })
+    const couldWrite: boolean[] = []
+    const r = liveRenderer(() => {
+      if (store.db.inTransaction) {
+        try {
+          other.exec('BEGIN IMMEDIATE; ROLLBACK')
+          couldWrite.push(true)
+        } catch {
+          couldWrite.push(false)
+        }
+      }
+      return null
+    })
+    updatePost(store, r, blogId, 'tool', { title: 'New' })
+    createPost(store, r, blogId, { ...german, translationOf: 'tool' })
+    other.close()
+    expect(couldWrite).toEqual([false, false])
+  })
+
+  it('a draft translation writes no file without a resolver, or when its target is a draft', () => {
+    const outputDir = join(dir, 'idle')
+    const config = { store, outputDir, baseUrl: 'https://b.test' }
+    const draft = { ...german, status: 'draft' as const }
+    createPost(store, createRenderer(config), blogId, { ...draft, translationOf: 'tool' })
+    const withTool = createRenderer({ ...config, trustedAttachment: () => trusted })
+    createPost(store, withTool, blogId, { ...draft, slug: 'privat', translationOf: 'draft' })
+    expect(existsSync(outputDir)).toBe(false)
+  })
+
+  it.each([
+    ['a shortened version id', { ...trusted, versionId: versionId.slice(0, -1) }],
+    ['a digest without its prefix', { ...trusted, versionId: versionId.slice(7) }],
+    [
+      'an attachment that fails validation',
+      { ...trusted, attachment: { ...trusted.attachment, asOf: '2026-02-30' } },
+    ],
+  ])('refuses %s before writing the page', (_, bad) => {
+    const outputDir = join(dir, 'bad')
+    const r = createRenderer({
+      store,
+      outputDir,
+      baseUrl: 'https://b.test',
+      trustedAttachment: () => bad,
+    })
+    expect(() => r.renderPost(blogId, getPost(store, blogId, 'tool'))).toThrow(
+      /^(versionId|asOf) must be/,
+    )
+    expect(existsSync(join(outputDir, blogId, 'tool', 'index.html'))).toBe(false)
+  })
+
+  it.each([
+    ['a\u200bb', 'a[U+200B]b'],
+    ['\u0338ab', '[U+0338]ab'],
+    ['\u{1f469}\u200d\u{1f4bb}', '\u{1f469}\u200d\u{1f4bb}'],
+    ['\u0645\u06cc\u200c\u062e\u0648', '\u0645\u06cc\u200c\u062e\u0648'],
+  ])('shows hidden characters and keeps real joiners (%j)', (title, shown) => {
+    const { html, feedText } = renderFallback({
+      versionId,
+      attachment: { ...trusted.attachment, title },
+    })
+    const heading = /<h2\b[^>]*>([\s\S]*?)<\/h2>/.exec(html)![1]
+    expect(text(heading).trim()).toBe(shown)
+    expect(feedText.startsWith(`${shown} – `)).toBe(true)
+  })
+
+  it.each([
+    ['an input and an output share a name', 'Total', 'Total'],
+    ['a label poses as a row number', 'Output 1: Total', 'Cost'],
+  ])('numbers the rows on the page too when %s', (_, input, output) => {
+    const { html } = renderFallback({
+      versionId,
+      attachment: {
+        ...trusted.attachment,
+        inputs: [{ ...trusted.attachment.inputs[0], label: input, unit: 'USD' }],
+        outputs: [{ ...trusted.attachment.outputs[0], label: output }],
+      },
+    })
+    expect(rows(html).map(([name]) => name)).toEqual([
+      'Quantity',
+      `Input 1: ${input} (USD)`,
+      `Output 1: ${output} (USD)`,
+    ])
+  })
+
+  it('tells diagram points and outputs apart when their labels read the same', () => {
+    // Different labels that become the same text in Markdown.
+    const labels = ['A<B', 'A[U+003C]B']
+    const { html, markdown } = renderFallback({
+      versionId,
+      attachment: {
+        ...trusted.attachment,
+        outputs: labels.map((label) => ({ label, unit: 'USD', view: 'number', decimals: 0 })),
+        diagram: {
+          nodes: labels.map((label, i) => ({ label, x: i, y: 0, output: 1 - i })),
+          edges: [{ from: 1, to: 0 }],
+        },
+        program: 'return x0 x0',
+        examples: [
+          { xs: [100], ys: [1, 2] },
+          { xs: [600], ys: [3, 4] },
+        ],
+      },
+    })
+    for (const view of [html, renderMarkdown(markdown)]) {
+      const listed = items(view)
+      for (const start of [
+        'Point 1 (output 2): ',
+        'Point 2 (output 1): ',
+        'From point 2 to point 1: ',
+      ]) {
+        expect(listed.filter((item) => item.startsWith(start))).toHaveLength(1)
+      }
+      const names = rows(view).map(([name]) => name)
+      expect(names.filter((name) => name.startsWith('Output 1: '))).toHaveLength(1)
+      expect(names.filter((name) => name.startsWith('Output 2: '))).toHaveLength(1)
     }
   })
 })
