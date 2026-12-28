@@ -32,6 +32,7 @@ export type SlopItErrorCode =
   | 'PUBLISH_AT_INVALID'
   | 'PUBLISH_LIMIT_FULL'
   | 'INVITE_INVALID'
+  | 'INTERACTIVE_TOOL_ACTIVE'
 
 export class SlopItError extends Error {
   readonly code: SlopItErrorCode

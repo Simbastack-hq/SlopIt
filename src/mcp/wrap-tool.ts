@@ -8,6 +8,8 @@ import type {
 import { getBlogInternal } from '../blogs.js'
 import { SlopItError } from '../errors.js'
 import { mapErrorToEnvelope } from '../envelope.js'
+import { draftEnvelope } from '../interactive/draft-api.js'
+import { hidingCauses, refuse } from '../interactive/drafts.js'
 import {
   lookupIdempotencyRecord,
   recordIdempotencyResponse,
@@ -24,7 +26,11 @@ type Extra = RequestHandlerExtra<ServerRequest, ServerNotification>
 export interface WrapToolOpts {
   auth: 'required' | 'public'
   idempotent?: boolean
-  crossBlogGuard?: boolean
+  /**
+   * 'no-echo' (draft tools): refuse with fixed text that never repeats the supplied
+   * id, nor the stored values an error from the key lookup itself can quote.
+   */
+  crossBlogGuard?: boolean | 'no-echo'
   /**
    * With `idempotent`: return false for a call whose result must not be
    * stored for replay because it wrote nothing (a dry run). Default: store.
@@ -76,7 +82,7 @@ function successResult(value: unknown): CallToolResult {
 }
 
 function errorResult(err: unknown): CallToolResult {
-  const env = mapErrorToEnvelope(err)
+  const env = draftEnvelope(err) ?? mapErrorToEnvelope(err)
   return {
     isError: true,
     content: [{ type: 'text', text: `${env.code}: ${env.message}` }],
@@ -121,7 +127,8 @@ export function wrapTool<A extends Record<string, unknown> = Record<string, unkn
         } else {
           const bearer = resolveBearer(extra, config)
           if (!bearer) throw new SlopItError('UNAUTHORIZED', 'Missing bearer token')
-          const blog = verifyApiKey(config.store, bearer)
+          const verify = () => verifyApiKey(config.store, bearer)
+          const blog = opts.crossBlogGuard === 'no-echo' ? hidingCauses(verify) : verify()
           if (!blog) throw new SlopItError('UNAUTHORIZED', 'Invalid API key')
           ctx.blog = blog
           ctx.apiKeyHash = hashApiKey(bearer)
@@ -132,6 +139,7 @@ export function wrapTool<A extends Record<string, unknown> = Record<string, unkn
       if (opts.crossBlogGuard && ctx.blog) {
         const blogId = args.blog_id
         if (typeof blogId === 'string' && blogId !== ctx.blog.id) {
+          if (opts.crossBlogGuard === 'no-echo') refuse('blog_not_found')
           throw new SlopItError('BLOG_NOT_FOUND', `Blog "${blogId}" does not exist`, {
             blog_id: blogId,
           })

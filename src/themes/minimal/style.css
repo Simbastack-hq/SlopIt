@@ -496,6 +496,47 @@ article td code {
   }
 }
 
+/* Static view of an interactive attachment (rendering/fallback.ts). Long
+   labels wrap instead of widening the page. Figures never wrap, and line
+   up at the end of their column. A line parts the inputs from the outputs. */
+.tool-fallback,
+.tool-fallback tbody th {
+  overflow-wrap: anywhere;
+}
+.tool-fallback .table-scroll :is(th, td):not(:first-child) {
+  text-align: end;
+}
+.tool-fallback td {
+  white-space: nowrap;
+}
+.tool-fallback tbody + tbody tr:first-child > * {
+  border-top: 2px solid var(--border);
+}
+.tool-fallback .tool-version {
+  font-size: 13px;
+  color: var(--text-muted);
+}
+.tool-fallback .tool-version summary {
+  cursor: pointer;
+}
+.tool-fallback .tool-version code {
+  font-size: 12px;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+@media (max-width: 640px) {
+  /* Two examples fit beside the names at 360px. The tiny width keeps each
+     example as narrow as its figures and gives the names what is left. Longer
+     figures or more examples make the box scroll. */
+  .tool-fallback .table-scroll :is(th, td) {
+    padding-inline: 8px;
+  }
+  .tool-fallback .table-scroll :is(th, td):not(:first-child) {
+    width: 1px;
+    min-width: 5.5rem;
+  }
+}
+
 /* Contents rail — a long post's sections (renderToc), hung in the margin
    beside the column on screens wide enough to have one. Below that it
    is hidden: on a phone or tablet it could only push the post down. The

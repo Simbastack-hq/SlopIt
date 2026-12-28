@@ -1,0 +1,51 @@
+{
+  "version": 1,
+  "title": "Will dispatch keep up in the first minute?",
+  "summary": "Change the jobs arriving and the active staff to see how many jobs are completed and how many are still waiting after one minute. Every arriving job ends the minute either completed or waiting.",
+  "asOf": "2026-12-27",
+  "assumptions": [
+    "All figures are made up for illustration.",
+    "The result covers the first minute only. No jobs are waiting when the minute starts.",
+    "Each active worker can complete up to 4 jobs in the minute, and any worker can take any job.",
+    "All arriving jobs are available early enough to be worked on within the minute.",
+    "Completed jobs is the smaller of jobs arriving and 4 times active staff. Waiting jobs is jobs arriving minus completed jobs.",
+    "Crossing point: with 10 jobs arriving, 2 workers complete 8 and leave 2 waiting. 3 workers could complete 12, so they complete all 10 and leave 0 waiting.",
+    "All results are whole jobs, so nothing is rounded."
+  ],
+  "inputs": [
+    {
+      "label": "Incoming jobs",
+      "unit": "jobs per minute",
+      "min": 0,
+      "max": 40,
+      "step": 1,
+      "initial": 10
+    },
+    { "label": "Active staff", "unit": "workers", "min": 0, "max": 10, "step": 1, "initial": 2 }
+  ],
+  "outputs": [
+    { "label": "Jobs arriving", "unit": "jobs", "view": "number", "decimals": 0 },
+    { "label": "Jobs completed", "unit": "jobs", "view": "number", "decimals": 0 },
+    { "label": "Jobs waiting", "unit": "jobs", "view": "number", "decimals": 0 }
+  ],
+  "diagram": {
+    "nodes": [
+      { "label": "Arriving", "x": 15, "y": 50, "output": 0 },
+      { "label": "Completed", "x": 85, "y": 20, "output": 1 },
+      { "label": "Waiting", "x": 85, "y": 80, "output": 2 }
+    ],
+    "edges": [
+      { "from": 0, "to": 1 },
+      { "from": 0, "to": 2 }
+    ]
+  },
+  "program": "mul x1 4\nmin x0 r0\nsub x0 r1\nreturn x0 r1 r2",
+  "examples": [
+    { "xs": [10, 2], "ys": [10, 8, 2] },
+    { "xs": [10, 3], "ys": [10, 10, 0] },
+    { "xs": [8, 2], "ys": [8, 8, 0] },
+    { "xs": [9, 2], "ys": [9, 8, 1] },
+    { "xs": [10, 0], "ys": [10, 0, 10] },
+    { "xs": [40, 9], "ys": [40, 36, 4] }
+  ]
+}

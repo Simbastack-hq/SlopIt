@@ -96,3 +96,13 @@ export type { McpServerConfig } from './mcp/server.js'
 // them with wrapTool to get the same auth, cross-blog guard and error envelope.
 export { wrapTool } from './mcp/wrap-tool.js'
 export type { ToolCtx, WrapToolOpts } from './mcp/wrap-tool.js'
+
+// Optional public-post tools. The host grants draft access and independently
+// approves one exact revision. Core never evaluates a publisher's program.
+export { currentArticleRevision, renderedArticleRevision } from './interactive/drafts.js'
+export type { DraftReceipt, DraftServiceConfig, PinnedVersions } from './interactive/drafts.js'
+export type { InteractiveDraftsConfig } from './interactive/draft-api.js'
+export { calculateFormula, validateFormula } from './interactive/formula.js'
+export { parseAttachment, validateAttachment } from './interactive/attachment.js'
+export type { InteractiveAttachment } from './interactive/attachment.js'
+export type { TrustedAttachment } from './rendering/fallback.js'

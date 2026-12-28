@@ -68,6 +68,8 @@ serve({ fetch: app.fetch, port: 3000 })
 
 Runnable self-hosted entrypoints (REST + MCP over HTTP, or MCP over stdio): see [`examples/self-hosted/`](./examples/self-hosted/).
 
+Embedding core in your own server? It has an opt-in, off-by-default contract for saving drafts of interactive attachments and showing approved ones as a static view. Core never runs them: [`docs/interactive.md`](./docs/interactive.md).
+
 ## Stack
 
 Node 22+, TypeScript, Hono, `better-sqlite3`. No frontend framework — the dashboard and rendered blog pages are plain HTML. [`CLAUDE.md`](./CLAUDE.md) explains the philosophy; [`ARCHITECTURE.md`](./ARCHITECTURE.md) has the open-core boundary.

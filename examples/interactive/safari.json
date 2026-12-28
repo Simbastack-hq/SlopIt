@@ -1,0 +1,32 @@
+{
+  "version": 1,
+  "title": "When does a safari group need another vehicle?",
+  "summary": "Change the party size to see how many six-seat vehicles the group needs, the total vehicle cost and each guest's equal share. The share falls as a vehicle fills and jumps when one more guest needs another vehicle.",
+  "asOf": "2026-12-27",
+  "assumptions": [
+    "All figures are made up for illustration. This is not a quote.",
+    "Each vehicle seats 6 guests and costs USD 300, whether or not it is full.",
+    "Vehicles needed is the number of guests divided by 6, rounded up to a whole vehicle.",
+    "Total cost is vehicles times USD 300. It covers vehicles only, with no lodging, park fees or tips.",
+    "Cost per guest is the total split equally, rounded to the nearest cent with half a cent rounded up. Rounded shares may not add up exactly to the total.",
+    "Crossing point: 6 guests fill one vehicle at USD 50.00 each. A 7th guest needs a second vehicle, so the total is USD 600.00, or about USD 85.71 each."
+  ],
+  "inputs": [
+    { "label": "Party size", "unit": "guests", "min": 1, "max": 24, "step": 1, "initial": 6 }
+  ],
+  "outputs": [
+    { "label": "Vehicles needed", "unit": "vehicles", "view": "number", "decimals": 0 },
+    { "label": "Total vehicle cost", "unit": "USD", "view": "number", "decimals": 2 },
+    { "label": "Cost per guest", "unit": "USD", "view": "number", "decimals": 2 }
+  ],
+  "diagram": null,
+  "program": "ceildiv x0 6\nmul r0 30000\nrounddiv r1 x0\nreturn r0 r1 r2",
+  "examples": [
+    { "xs": [6], "ys": [1, 30000, 5000] },
+    { "xs": [7], "ys": [2, 60000, 8571] },
+    { "xs": [1], "ys": [1, 30000, 30000] },
+    { "xs": [12], "ys": [2, 60000, 5000] },
+    { "xs": [13], "ys": [3, 90000, 6923] },
+    { "xs": [24], "ys": [4, 120000, 5000] }
+  ]
+}

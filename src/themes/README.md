@@ -9,6 +9,7 @@ Title
 Date
 Languages (only when the post has translations: the other languages' names, linked; from four languages on, a globe menu in the masthead instead)
 Body (rendered markdown), with a contents rail beside it on long posts
+Static tool view (only when the host supplies an approved interactive attachment)
 Tags
 More from this blog (the 3 newest other posts in this language: title + description, clamped to two lines)
 Powered by SlopIt footer link
@@ -21,6 +22,8 @@ Powered by SlopIt footer link
 The contents rail is the second: on a post with at least three `##` sections and about 1,000 words, the sections are listed in the margin beside the column, on screens 1240px and wider. Every `##`–`######` heading gets an id slugged from its text, so sections are linkable on every post, rail or not. The rail is one of two places a theme ships JavaScript: an inline module script, only on pages that have a rail, that marks the section being read and moves the marker. Without it the rail is a list of working links. Spec: `docs/superpowers/specs/2026-10-08-contents-rail-design.md`.
 
 The language menu is the other: on a page in four or more languages (a post's translation group, or a blog's language homes), the row of language names would wrap onto several lines above the post, so the masthead gets a globe and the current language's code instead, opening the same names as a list. It is a `<details>`, so it opens and its links work without JavaScript; a few inline lines, only on pages that have the menu, close it on Escape, a click outside, or tabbing past it. Two or three languages keep the row.
+
+The static tool view is content, not chrome. The renderer appends it to `{{{postBody}}}` as `<section class="tool-fallback">`, so a theme needs no new placeholder, only wrapping for long labels and ids and room for its table on a phone. It has no JavaScript and stays out of the contents rail, so it never adds a script to a page. Contract: `docs/interactive.md`.
 
 Explicitly *not* shipped in v1:
 
