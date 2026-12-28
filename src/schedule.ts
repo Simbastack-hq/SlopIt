@@ -1,7 +1,7 @@
 import { getBlogInternal } from './blogs.js'
 import type { Store } from './db/store.js'
 import { SlopItError } from './errors.js'
-import { updatePost, type PostWriteOptions } from './posts.js'
+import { publishScheduledPost, ScheduleChangedError, type PostWriteOptions } from './posts.js'
 import type { MutationRenderer } from './rendering/generator.js'
 import type { Blog } from './schema/index.js'
 
@@ -35,6 +35,10 @@ export interface DuePublishResult {
  * A post that fails to publish (a render error, a fact deleted since) has
  * its schedule cleared and stays a draft, so it isn't retried every
  * minute forever; the error is logged and returned for the host to report.
+ *
+ * Only the post and time that were due are published or cleared. A post
+ * rescheduled, cancelled or replaced under its slug during the run is left
+ * as it is and not reported: a later run publishes it if it is due then.
  */
 export function publishDuePosts(
   store: Store,
@@ -44,27 +48,28 @@ export function publishDuePosts(
   const now = (opts?.now ?? new Date()).toISOString()
   const due = store.db
     .prepare(
-      `SELECT blog_id, slug, publish_at FROM posts
+      `SELECT id, blog_id, slug, publish_at FROM posts
         WHERE status = 'draft' AND publish_at IS NOT NULL AND publish_at <= ?
         ORDER BY publish_at, rowid`,
     )
-    .all(now) as { blog_id: string; slug: string; publish_at: string }[]
+    .all(now) as { id: string; blog_id: string; slug: string; publish_at: string }[]
   const result: DuePublishResult = { published: [], failed: [], rescheduled: [] }
-  for (const { blog_id: blogId, slug, publish_at: publishAt } of due) {
+  for (const { id: postId, blog_id: blogId, slug, publish_at: publishAt } of due) {
     try {
       const blog = getBlogInternal(store, blogId)
-      const { limited } = updatePost(
+      const { limited } = publishScheduledPost(
         store,
         rendererFor(blog),
         blogId,
         slug,
-        { status: 'published' },
+        { postId, publishAt },
         opts,
       )
       if (limited !== undefined)
         result.rescheduled.push({ blogId, slug, publishAt: limited.publishAt })
       else result.published.push({ blogId, slug })
     } catch (e) {
+      if (e instanceof ScheduleChangedError) continue
       // No free day within the horizon: not a failure. The post keeps its
       // schedule (nothing was written) and the next run tries again.
       if (e instanceof SlopItError && e.code === 'PUBLISH_LIMIT_FULL') {
@@ -75,8 +80,8 @@ export function publishDuePosts(
       const error = e instanceof Error ? e.message : String(e)
       console.error(`[slopit] scheduled publish failed for ${blogId}/${slug}:`, e)
       store.db
-        .prepare('UPDATE posts SET publish_at = NULL WHERE blog_id = ? AND slug = ?')
-        .run(blogId, slug)
+        .prepare('UPDATE posts SET publish_at = NULL WHERE id = ? AND publish_at = ?')
+        .run(postId, publishAt)
       result.failed.push({ blogId, slug, error })
     }
   }

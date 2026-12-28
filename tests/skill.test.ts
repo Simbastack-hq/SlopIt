@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { generateSkillFile } from '../src/skill.js'
 import { createStore } from '../src/db/store.js'
+import { parseAttachment } from '../src/interactive/attachment.js'
 import { createRenderer } from '../src/rendering/generator.js'
 import { createApiRouter } from '../src/api/index.js'
 
@@ -365,10 +366,49 @@ describe('generateSkillFile', () => {
     expect(hosted).toContain('illegal content')
     expect(hosted).toContain('names released')
   })
+
+  it('documents interactive drafts only for hosts that opt in, with an example core accepts', () => {
+    expect(text).not.toMatch(/interactive/i)
+
+    const enabled = generateSkillFile({ baseUrl: 'https://api.example', interactiveDrafts: true })
+    for (const code of [
+      'ATTACHMENT_INVALID',
+      'ATTACHMENT_TOO_LARGE',
+      'ARTICLE_CHANGED',
+      'DRAFT_CHANGED',
+      'DRAFT_LIMIT',
+      'DRAFT_UNAVAILABLE',
+    ]) {
+      expect(enabled).toMatch(new RegExp(`^\\| ${code} \\|`, 'm'))
+      expect(text).not.toContain(code)
+    }
+
+    // The generic retry rules are wrong for drafts, so that section must send agents on.
+    const rules = enabled.slice(enabled.indexOf('## Idempotency'), enabled.indexOf('## MCP tools'))
+    expect(rules).toContain('Interactive drafts')
+
+    const section = enabled.slice(enabled.indexOf('## Interactive drafts'))
+    // Both tools require it, and the REST path beside them only implies it.
+    for (const tool of ['get_interactive_revisions', 'save_interactive_draft']) {
+      expect(section).toContain(`MCP: \`${tool}\` with \`slug\``)
+    }
+    const example = /```json\n([\s\S]*?)\n```/.exec(section)?.[1] ?? ''
+    expect(() => parseAttachment(new TextEncoder().encode(example))).not.toThrow()
+  })
 })
 
 describe('SKILL.md endpoint parity with createApiRouter', () => {
-  it('every route mounted by createApiRouter appears in the SKILL.md endpoints table', () => {
+  const interactiveDrafts = {
+    versions: { engine: 'engine-1', renderer: 'renderer-1', fallback: 'fallback-1' },
+    maxBytes: 1_000,
+    maxDraftsPerPost: 1,
+    authority: () => null,
+  }
+
+  it.each([
+    ['by default', false],
+    ['with interactive drafts', true],
+  ])('every route createApiRouter mounts is in the SKILL.md endpoints table, %s', (_, on) => {
     const dir = mkdtempSync(join(tmpdir(), 'slopit-skill-parity-'))
     const store = createStore({ dbPath: join(dir, 'p.db') })
     const renderer = createRenderer({ store, outputDir: join(dir, 'out'), baseUrl: 'https://x' })
@@ -376,6 +416,7 @@ describe('SKILL.md endpoint parity with createApiRouter', () => {
       store,
       rendererFor: () => renderer,
       baseUrl: 'https://api.example',
+      ...(on && { interactiveDrafts }),
     })
 
     // Extract Hono's routes list. Each has method + path. SKILL.md
@@ -386,7 +427,7 @@ describe('SKILL.md endpoint parity with createApiRouter', () => {
       .filter((r) => r.method !== 'ALL')
       .map((r) => `${r.method} ${baseUrl}${r.path}`)
 
-    const skill = generateSkillFile({ baseUrl })
+    const skill = generateSkillFile({ baseUrl, interactiveDrafts: on })
     for (const route of new Set(routes)) {
       expect(skill, `SKILL.md missing route ${route}`).toContain(route)
     }

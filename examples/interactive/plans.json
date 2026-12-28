@@ -1,0 +1,33 @@
+{
+  "version": 1,
+  "title": "Flat plan or usage plan: where do the totals cross?",
+  "summary": "Change the number of seats to compare two made-up software plans. The flat plan total stays the same. The usage plan starts lower and grows with every seat. The two totals are equal at 300 seats.",
+  "asOf": "2026-12-27",
+  "assumptions": [
+    "Both plans and all prices are made up for illustration.",
+    "Flat plan: USD 20.00 (2,000 cents) for one billing period, at any number of seats shown here.",
+    "Usage plan: USD 5.00 (500 cents) plus USD 0.05 (5 cents) per seat for the same billing period.",
+    "The difference is the usage plan total minus the flat plan total. A negative difference means the usage plan total is lower.",
+    "Crossing point: 1,500 cents divided by 5 cents per seat is 300 seats. At 299 the usage total is 5 cents lower, at 300 they tie, and at 301 the flat total is 5 cents lower.",
+    "All amounts are whole cents, so nothing is rounded.",
+    "Only price is compared. Taxes, discounts and plan features are left out, and this does not recommend either plan."
+  ],
+  "inputs": [
+    { "label": "Seats", "unit": "seats", "min": 1, "max": 600, "step": 1, "initial": 100 }
+  ],
+  "outputs": [
+    { "label": "Flat plan total", "unit": "USD", "view": "bar", "decimals": 2 },
+    { "label": "Usage plan total", "unit": "USD", "view": "bar", "decimals": 2 },
+    { "label": "Usage total minus flat total", "unit": "USD", "view": "number", "decimals": 2 }
+  ],
+  "diagram": null,
+  "program": "mul x0 5\nadd r0 500\nsub r1 2000\nreturn 2000 r1 r2",
+  "examples": [
+    { "xs": [100], "ys": [2000, 1000, -1000] },
+    { "xs": [299], "ys": [2000, 1995, -5] },
+    { "xs": [300], "ys": [2000, 2000, 0] },
+    { "xs": [301], "ys": [2000, 2005, 5] },
+    { "xs": [1], "ys": [2000, 505, -1495] },
+    { "xs": [600], "ys": [2000, 3500, 1500] }
+  ]
+}

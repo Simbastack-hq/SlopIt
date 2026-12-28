@@ -9,6 +9,13 @@ import { createRenderer } from '../../src/rendering/generator.js'
 import { createMcpServer } from '../../src/mcp/server.js'
 import { generateSkillFile } from '../../src/skill.js'
 
+const DRAFTS = {
+  versions: { engine: 'engine-1', renderer: 'renderer-1', fallback: 'fallback-1' },
+  maxBytes: 1_000,
+  maxDraftsPerPost: 1,
+  authority: () => null,
+}
+
 describe('SKILL.md ↔ MCP tools parity', () => {
   let dir: string
   let store: Store
@@ -23,7 +30,10 @@ describe('SKILL.md ↔ MCP tools parity', () => {
     rmSync(dir, { recursive: true, force: true })
   })
 
-  it('every registered MCP tool is documented in the SKILL.md MCP section', async () => {
+  it.each([
+    ['by default', false],
+    ['with interactive drafts', true],
+  ])('every registered MCP tool is documented in the SKILL.md MCP section, %s', async (_, on) => {
     const renderer = createRenderer({
       store,
       outputDir: join(dir, 'out'),
@@ -33,6 +43,7 @@ describe('SKILL.md ↔ MCP tools parity', () => {
       store,
       rendererFor: () => renderer,
       baseUrl: 'https://api.example',
+      ...(on && { interactiveDrafts: DRAFTS }),
     })
     const [clientT, serverT] = InMemoryTransport.createLinkedPair()
     await server.connect(serverT)
@@ -40,7 +51,7 @@ describe('SKILL.md ↔ MCP tools parity', () => {
     await client.connect(clientT)
 
     const { tools } = await client.listTools()
-    const skill = generateSkillFile({ baseUrl: 'https://api.example' })
+    const skill = generateSkillFile({ baseUrl: 'https://api.example', interactiveDrafts: on })
     for (const tool of tools) {
       expect(skill, `SKILL.md missing MCP tool: ${tool.name}`).toContain(tool.name)
     }

@@ -1,6 +1,7 @@
 import { Hono } from 'hono'
 import type { BrandPolicy } from '../blogs.js'
 import type { Store } from '../db/store.js'
+import { createDraftApi, type InteractiveDraftsConfig } from '../interactive/draft-api.js'
 import type { TranslationPolicy } from '../posts.js'
 import type { PublishLimit } from '../publish-limit.js'
 import type { MutationRenderer } from '../rendering/generator.js'
@@ -9,6 +10,7 @@ import type { OnSignupHook } from '../signup.js'
 import type { PreviewUrlFor } from '../preview.js'
 import { errorMiddleware } from './errors.js'
 import { authMiddleware } from './auth.js'
+import { mountDraftRoutes } from './drafts.js'
 import { idempotencyMiddleware } from './idempotency.js'
 import { mountRoutes } from './routes.js'
 
@@ -89,6 +91,13 @@ export interface ApiRouterConfig {
    * response keys. Self-hosted leaves unset (no extra fields).
    */
   responseFieldsFor?: (blog: Blog) => Record<string, unknown>
+  /**
+   * Opt-in: lets agents save drafts of interactive attachments on public
+   * posts. Nothing here approves, publishes or runs one. The host decides
+   * each request in `authority` and limits request rates itself. Needs
+   * authMode 'api_key'. Unset: no route exists. See docs/interactive.md.
+   */
+  interactiveDrafts?: InteractiveDraftsConfig
 }
 
 type Vars = { blog: Blog; apiKeyHash: string; skipIdempotencyRecord?: boolean }
@@ -99,8 +108,10 @@ type Vars = { blog: Blog; apiKeyHash: string; skipIdempotencyRecord?: boolean }
  */
 export function createApiRouter(config: ApiRouterConfig): Hono<{ Variables: Vars }> {
   const app = new Hono<{ Variables: Vars }>()
+  const drafts = createDraftApi(config)
   app.onError(errorMiddleware)
   app.use('*', authMiddleware({ store: config.store, authMode: config.authMode ?? 'api_key' }))
+  if (drafts !== null) mountDraftRoutes(app, drafts)
   app.use('*', idempotencyMiddleware({ store: config.store }))
   mountRoutes(app, config)
   return app

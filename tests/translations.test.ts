@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -757,6 +757,37 @@ describe('translations — code review round 2', () => {
     updatePost(store, renderer, blog.id, 'hello', { title: 'Edited' })
     expect(exists(blog.id, 'lang', 'index.html')).toBe(true)
     expect(read(blog.id, 'lang', 'index.html')).toContain('Lang')
+
+    updatePost(store, renderer, blog.id, 'lang', { status: 'draft' })
+    expect(exists(blog.id, 'lang')).toBe(false)
+    expect(exists(blog.id, 'lang.md')).toBe(false)
+  })
+
+  it.each<[string, (blogId: string) => unknown]>([
+    ['kept a draft', (id) => updatePost(store, renderer, id, 'lang', { status: 'draft' })],
+    ['deleted', (id) => deletePost(store, renderer, id, 'lang')],
+  ])('a legacy `lang` draft that is %s loses its own files, not the language homes', (_, act) => {
+    const { blog } = createBlog(store, { name: 'legacy-multi' })
+    publish(blog.id, { slug: 'hello' })
+    publish(blog.id, { slug: 'hallo', language: 'de' })
+    store.db
+      .prepare(
+        "INSERT INTO posts (id, blog_id, slug, title, body, status) VALUES ('legacy3', ?, 'lang', 'Lang', 'b', 'draft')",
+      )
+      .run(blog.id)
+    // Left behind by an unpublish whose cleanup failed.
+    writeFileSync(join(outputDir, blog.id, 'lang', 'index.html'), 'leftover')
+    writeFileSync(join(outputDir, blog.id, 'lang.md'), 'leftover')
+    const homes = () =>
+      ['en', 'de'].flatMap((tag) =>
+        ['index.html', 'feed.xml'].map((file) => read(blog.id, 'lang', tag, file)),
+      )
+    const before = homes()
+
+    act(blog.id)
+    expect(exists(blog.id, 'lang', 'index.html')).toBe(false)
+    expect(exists(blog.id, 'lang.md')).toBe(false)
+    expect(homes()).toEqual(before)
   })
 
   it("a publish that makes another language the root keeps every language's URL", () => {

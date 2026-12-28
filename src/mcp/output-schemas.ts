@@ -251,5 +251,39 @@ export const SetFactOutput = toolOutput({
   rerendered: z.number().optional().describe('Published posts re-rendered by this call.'),
 })
 
+export const InteractiveRevisionsOutput = toolOutput({
+  article_revision: z
+    .string()
+    .optional()
+    .describe('The published post as it is now. Pass it to save_interactive_draft.'),
+  latest_revision: z
+    .number()
+    .optional()
+    .describe('Newest saved draft, 0 for none. Pass it as expected_revision.'),
+})
+
+export const InteractiveDraftOutput = toolOutput({
+  draft: z
+    .looseObject({
+      state: z.literal('draft').describe('Not approved and not visible to readers.'),
+      blogId: z.string(),
+      postId: z.string(),
+      articleRevision: z.string().describe('The version of the post this draft belongs to.'),
+      revision: z.number().describe("This draft's number, counting from 1."),
+      versionId: z.string(),
+      manifestDigest: z.string().describe('SHA-256 of the saved attachment in canonical form.'),
+      versions: z.looseObject({
+        engine: z.string(),
+        renderer: z.string(),
+        fallback: z.string(),
+      }),
+    })
+    .optional(),
+  replayed: z
+    .boolean()
+    .optional()
+    .describe('true when this call had already been saved and nothing new was written.'),
+})
+
 // report_bug always fails in core; the error envelope is its only output.
 export const ReportBugOutput = toolOutput({})

@@ -45,6 +45,7 @@ const CODE_TO_STATUS: Record<SlopItErrorCode, number> = {
   // The host's publishing pace leaves no free day within MAX_SCHEDULE_DAYS.
   PUBLISH_LIMIT_FULL: 429,
   INVITE_INVALID: 400,
+  INTERACTIVE_TOOL_ACTIVE: 409,
 }
 
 /**

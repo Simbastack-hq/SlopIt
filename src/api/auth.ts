@@ -3,6 +3,8 @@ import type { Store } from '../db/store.js'
 import type { Blog } from '../schema/index.js'
 import { SlopItError } from '../errors.js'
 import { getBlogInternal } from '../blogs.js'
+import { DRAFT_ROUTE } from '../interactive/draft-api.js'
+import { hidingCauses, refuse } from '../interactive/drafts.js'
 import { verifyApiKey, hashApiKey } from './../auth/api-key.js'
 
 export interface AuthMiddlewareConfig {
@@ -37,6 +39,12 @@ function extractIdFromRelPath(relPath: string): string | undefined {
   return m ? m[1] : undefined
 }
 
+/** The raw key from the Authorization header, or null when it is missing or malformed. */
+export function bearerToken(c: Context): string | null {
+  const auth = c.req.header('Authorization')
+  return auth?.startsWith('Bearer ') ? auth.slice('Bearer '.length).trim() : null
+}
+
 /**
  * Resolves the authenticated blog and attaches it (plus the api-key hash
  * for idempotency scoping) to c.var. Skips /health, /signup, /schema,
@@ -49,7 +57,9 @@ function extractIdFromRelPath(relPath: string): string | undefined {
  * param. No token required. apiKeyHash is the empty string.
  *
  * Cross-blog guard: if :id doesn't match the resolved blog's id →
- * BLOG_NOT_FOUND (spec decision #18 — don't leak existence).
+ * BLOG_NOT_FOUND (spec decision #18 — don't leak existence). Interactive
+ * draft routes answer with fixed text that never repeats the supplied id, nor
+ * the stored values an error from the key lookup itself can quote.
  *
  * Mount-safety: skip-list matching and :id extraction both operate on
  * the path relative to this subapp, so the router works identically
@@ -74,17 +84,20 @@ export function authMiddleware(
     }
 
     // authMode === 'api_key'
-    const auth = c.req.header('Authorization')
-    if (!auth || !auth.startsWith('Bearer ')) {
+    const key = bearerToken(c)
+    if (key === null) {
       throw new SlopItError('UNAUTHORIZED', 'Missing or malformed Authorization header')
     }
-    const key = auth.slice('Bearer '.length).trim()
-    const blog = verifyApiKey(config.store, key)
+    // Matches the route's pattern, not the URL, and only when drafts are mounted.
+    const isDraftRoute = c.req.matchedRoutes.some(({ path }) => path.endsWith(DRAFT_ROUTE))
+    const verify = () => verifyApiKey(config.store, key)
+    const blog = isDraftRoute ? hidingCauses(verify) : verify()
     if (!blog) {
       throw new SlopItError('UNAUTHORIZED', 'Invalid API key')
     }
 
     if (idParam !== undefined && idParam !== blog.id) {
+      if (isDraftRoute) refuse('blog_not_found')
       throw new SlopItError('BLOG_NOT_FOUND', `Blog "${idParam}" does not exist`, {
         blogId: idParam,
       })
