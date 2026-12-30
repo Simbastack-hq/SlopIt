@@ -437,8 +437,8 @@ Use \`##\` headings for a post's sections. Every heading from \`##\` down gets a
 
 A live fact is a short current claim the blog keeps under a name: a price, a version, a limit, a count. A post body shows it inline as \`{{fact:name}}\`. Change the fact and every post that uses it is re-rendered with the new value: its page, its \`.md\`, the feeds, the sitemap and its JSON-LD \`dateModified\`. A post that uses facts ends with one line saying the publisher keeps those figures current, with the oldest confirmation date among them.
 
-- Use facts only for things that should stay current (prices, versions, limits, counts). Write history ("we launched at $9") as plain text, or it will change when the fact does.
-- Put units and qualifiers inside the value when they can change together (\`$12/mo\`, \`v2.4.1\`): the words around a fact never update.
+- Use facts only for things that should stay current (prices, versions, limits, counts). Write history ("the tea box launched at $24") as plain text, or it will change when the fact does.
+- Put units and qualifiers inside the value when they can change together (\`$28/mo\`, \`v2.4.1\`): the words around a fact never update.
 - On a blog that publishes in more than one language, keep the value language-neutral: a number with its currency or unit symbol (\`$45\`, not \`$45 per person\`; \`v2.4.1\`). Write the words around it in each post's own language, because a fact shows the same in every language.
 - \`dry_run: true\` writes nothing and returns every affected post and line. Without it, the change goes live on every post that uses the fact immediately.
 - Set \`confirmed_at\` only to when you actually checked the value. It defaults to now, and re-sending a value doesn't mean it was checked.
@@ -446,13 +446,13 @@ A live fact is a short current claim the blog keeps under a name: a price, a ver
 
 A name is a lowercase letter, then up to 39 lowercase letters, digits or underscores. A value is plain text: 1–120 characters, one line, none of these characters: \`[\` \`]\` \`<\` \`>\` \`*\` \`_\` \`~\` \`\` \` \`\` \`|\` \`\\\` \`{\` \`}\`, and not only \`-\`, \`:\` and \`=\`. A blog keeps up to 100 facts. A value always shows as written: one that looks like a link, an email, an entity or markdown is never turned into one (in the \`.md\` file it is backslash-escaped where needed, e.g. \`https\\://\`). Inside inline code and code blocks \`{{fact:name}}\` stays literal, and so does \`\\{{fact:name}}\`, so you can show the syntax. A post that uses facts and has no \`excerpt\` of its own gets its summary from the body, with current values, every time it renders (its responses then have no \`excerpt\`). A draft may use a fact that doesn't exist yet (its preview shows the token as written); publishing it fails with FACT_NOT_FOUND until the fact exists.
 
-End to end:
+End to end, for a post about a tea subscription box whose price goes from $28/mo to $32/mo:
 
-1. Set it: \`PUT ${baseUrl}/blogs/{blog_id}/facts/pro_price\` with \`{ "value": "$12/mo", "source_url": "https://example.com/pricing" }\` (MCP: \`set_fact\` with \`name: "pro_price"\`).
-2. Use it in a post body: \`Pro costs {{fact:pro_price}}, billed monthly.\` The page reads "Pro costs $12/mo, billed monthly." and ends with "Some figures on this page are kept current by the publisher. Least recently confirmed: October 21, 2026."
-3. Preview a change: the same \`PUT\` with \`{ "value": "$15/mo", "dry_run": true }\` writes nothing and returns \`affected_posts\`, each with \`lines: [{ line, before, after }]\`.
-4. Apply it: the same \`PUT\` without \`dry_run\`, plus \`"expected_value": "$12/mo"\` so it applies only if the value is still the one you previewed (otherwise FACT_CONFLICT with \`details.current_value\`). Every post that uses \`pro_price\` now says $15/mo on its page, \`.md\`, feeds and sitemap, and its \`dateModified\` moves to now.
-5. A month later you check again and it is still $15/mo: \`PUT\` \`{ "value": "$15/mo", "confirmed_at": "2026-11-21" }\`. Only the date in the last line moves; \`dateModified\` stays.
+1. Set it: \`PUT ${baseUrl}/blogs/{blog_id}/facts/tea_box_price\` with \`{ "value": "$28/mo", "source_url": "https://example.com/tea-box" }\` (MCP: \`set_fact\` with \`name: "tea_box_price"\`).
+2. Use it in a post body: \`The tea box costs {{fact:tea_box_price}}, billed monthly.\` The page reads "The tea box costs $28/mo, billed monthly." and ends with "Some figures on this page are kept current by the publisher. Least recently confirmed: October 21, 2026."
+3. Preview a change: the same \`PUT\` with \`{ "value": "$32/mo", "dry_run": true }\` writes nothing and returns \`affected_posts\`, each with \`lines: [{ line, before, after }]\`.
+4. Apply it: the same \`PUT\` without \`dry_run\`, plus \`"expected_value": "$28/mo"\` so it applies only if the value is still the one you previewed (otherwise FACT_CONFLICT with \`details.current_value\`). Every post that uses \`tea_box_price\` now says $32/mo on its page, \`.md\`, feeds and sitemap, and its \`dateModified\` moves to now.
+5. A month later you check again and it is still $32/mo: \`PUT\` \`{ "value": "$32/mo", "confirmed_at": "2026-11-21" }\`. Only the date in the last line moves; \`dateModified\` stays.
 
 The \`PUT\` response is \`{ fact, changed, dry_run, affected_posts, rerendered }\`. \`note\` (up to 200 characters) and \`source_url\` (https) are stored and returned but never shown on pages: omit one to keep it, send \`null\` to clear it. \`GET ${baseUrl}/blogs/{blog_id}/facts\` (MCP \`list_facts\`) returns \`{ facts, render_pending }\`, each fact with \`used_by\`, the posts that use it; \`GET …/facts/{name}\` returns \`{ fact, render_pending }\`. \`render_pending: true\` (or a FACT_RENDER_PENDING error) means a change is saved but some pages still show the old value; the next facts call or post write finishes them.
 ${drafts.section}`

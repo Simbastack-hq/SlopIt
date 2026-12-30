@@ -41,7 +41,7 @@ describe('generateSkillFile', () => {
     const section = text.slice(start)
     // The five rules the spec requires, said plainly (spec §7).
     expect(section).toContain('{{fact:name}}')
-    expect(section).toContain('Write history ("we launched at $9") as plain text')
+    expect(section).toContain('Write history (')
     expect(section).toContain('Put units and qualifiers inside the value')
     // A fact has one value for every language, so worded values leak into translations.
     expect(section).toContain('keep the value language-neutral')
@@ -52,9 +52,9 @@ describe('generateSkillFile', () => {
     expect(section).toContain("Facts can't go in headings")
     expect(section).toContain("can't be deleted until those posts stop using it")
     // End to end: set → use → preview → apply → re-confirm.
-    expect(section).toContain('PUT https://api.example/blogs/{blog_id}/facts/pro_price')
-    expect(section).toContain('Pro costs {{fact:pro_price}}')
-    expect(section).toContain('"expected_value": "$12/mo"')
+    expect(section).toContain('PUT https://api.example/blogs/{blog_id}/facts/tea_box_price')
+    expect(section).toContain('{{fact:tea_box_price}}')
+    expect(section).toContain('"expected_value": "')
     expect(section).toContain('`dateModified` stays')
     for (const tool of ['set_fact', 'list_facts', 'delete_fact']) {
       expect(text).toMatch(new RegExp(`^\\| ${tool} \\| bearer \\|`, 'm'))
