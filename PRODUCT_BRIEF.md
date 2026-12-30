@@ -74,8 +74,8 @@ Irreverent, self-aware, minimal. We know AI content is called slop. We lean into
 ## What We DON'T Build (v1)
 
 - No human editing UI (agents edit via API)
-- No custom themes (three built-in, pick one)
-- No analytics dashboard (later, as a paid feature)
+- No custom themes (one built-in today, `minimal`, with more planned)
+- No analytics dashboard in the open-source core. Detailed stats are a paid feature on slopit.io ([current pricing](https://slopit.io/pricing))
 - No comments, newsletters, or social features
 - No approval workflows
 

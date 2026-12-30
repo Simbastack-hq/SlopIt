@@ -1,6 +1,6 @@
 # Themes — Design Principles
 
-Core ships one built-in theme in v1: `minimal`. The theme system is designed to accept more (`classic`, `zine`, etc.) as separate follow-up features; each will land as a new folder under `src/themes/` with its own `post.html`, `index.html`, `style.css`. Until then, the rules here apply to `minimal` — and to any theme added later.
+Core ships one built-in theme, `minimal`. More (`classic`, `zine`, etc.) are planned as separate follow-up features. Each will land as a new folder under `src/themes/` with its own `post.html`, `index.html`, `style.css` and `favicon.svg`. Until then, the rules here apply to `minimal` — and to any theme added later.
 
 ## What a post page shows (v1)
 
@@ -8,8 +8,10 @@ Core ships one built-in theme in v1: `minimal`. The theme system is designed to 
 Title
 Date
 Languages (only when the post has translations: the other languages' names, linked; from four languages on, a globe menu in the masthead instead)
+Cover image (only when the post has one)
 Body (rendered markdown), with a contents rail beside it on long posts
 Static tool view (only when the host supplies an approved interactive attachment)
+Live facts note (only when the post shows live facts)
 Tags
 More from this blog (the 3 newest other posts in this language: title + description, clamped to two lines)
 Powered by SlopIt footer link
@@ -74,14 +76,14 @@ One line, one link: "Powered by SlopIt" → `https://slopit.io`. That's the only
 
 ## Template format
 
-Templates are plain HTML with `{{variable}}` placeholders. No template engine dependency. Renderer does string substitution before writing to disk.
+Templates are plain HTML with placeholders. `{{name}}` is HTML-escaped and `{{{name}}}` inserts ready-made HTML. No template engine dependency. Renderer does string substitution before writing to disk, and a placeholder it doesn't know fails the render.
 
-Variables available (exact list will stabilize as the renderer lands):
+The main variables (the full list is in the two `render(theme…)` calls in `src/rendering/generator.ts`):
 
-- `{{blog.name}}`, `{{blog.theme}}`
-- `{{post.title}}`, `{{post.body}}` (pre-rendered HTML), `{{post.publishedAt}}`, `{{post.tags}}`
-- `{{baseUrl}}`
-- `{{poweredByFooter}}` — HTML for the SlopIt footer (or empty string if platform has disabled it)
+- On both pages: `{{lang}}`, `{{dir}}`, `{{blogName}}`, `{{canonicalUrl}}`, `{{feedUrl}}`, `{{themeCssHref}}`, `{{{parentSiteLink}}}`
+- On a post: `{{pageTitle}}`, `{{postTitle}}`, `{{postPublishedAt}}`, `{{postPublishedAtDisplay}}`, `{{{coverImage}}}`, `{{{toc}}}`, `{{{postBody}}}`, `{{{factsNote}}}`, `{{{tagList}}}`, `{{{moreFrom}}}`
+- On the index: `{{{postList}}}`
+- `{{{poweredBy}}}` — HTML for the SlopIt footer. Core always fills it, and a host can remove it with the renderer's `postprocessHtml` hook
 - `{{{mastheadName}}}` — the blog's name, or its logo (`logoUrl`) with the name as alt text
 - `{{{faviconLink}}}` — `<link rel="icon">` for the blog's `faviconUrl`, else the theme's `favicon.svg`
 - `{{{languageMenu}}}` — the masthead language menu on a page in four or more languages, else empty; `{{{translations}}}` (post) and `{{{languageNav}}}` (home) are the row, empty from four languages on
@@ -94,7 +96,7 @@ CSS is a sibling file loaded via `<link>`. No `<style>` blocks, no Tailwind buil
 
 ## Language and chrome strings
 
-Every post page carries `<html lang="…" dir="…">` from the post's effective language (its own `language`, else the blog's); the index page uses the blog's. Dates are formatted by ICU for that language. Directional CSS (list indents, blockquote rule, tag-pill spacing) uses logical properties so `dir="rtl"` mirrors it. The theme's own two labels ("More from this blog", "Main site") come from `src/rendering/strings.ts`, looked up by primary language subtag with English as the fallback. Everything else on the page is the author's content or brand. To add a language: one object in `src/rendering/strings.ts` with both keys; the drift-guard test refuses half-translated entries.
+Every post page carries `<html lang="…" dir="…">` from the post's effective language (its own `language`, else the blog's); the index page uses the blog's. Dates are formatted by ICU for that language. Directional CSS (list indents, blockquote rule, tag-pill spacing) uses logical properties so `dir="rtl"` mirrors it. The theme's own labels ("More from this blog", "Main site", "Contents" and so on) come from `src/rendering/strings.ts`, looked up by primary language subtag with English as the fallback. Everything else on the page is the author's content or brand. To add a language: one object in `src/rendering/strings.ts` with every key; the drift-guard test refuses half-translated entries.
 
 ## When to add a feature to a theme
 
