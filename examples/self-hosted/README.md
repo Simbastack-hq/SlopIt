@@ -7,7 +7,7 @@ There are two runnable examples:
 - [`mcp-http.ts`](./mcp-http.ts) serves REST and MCP (`/mcp`) over HTTP, with API keys.
 - [`mcp-stdio.ts`](./mcp-stdio.ts) serves MCP over stdio to one local agent, without API keys.
 
-You bring the process manager, static file server and TLS. A Dockerfile, Compose file and Caddyfile are planned.
+You bring the process manager, static file server and TLS. This repo has no Dockerfile, Compose file or Caddyfile.
 
 ## Before you start
 

@@ -1,7 +1,7 @@
 {
   "name": "slopit",
   "displayName": "SlopIt",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "description": "A blog your agent runs. Type /blog to start a SlopIt blog or publish a post about what you just built.",
   "author": {
     "name": "SimbaStack",
