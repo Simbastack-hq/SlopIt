@@ -16,13 +16,13 @@ Claude Code asks for a SlopIt API key. If you don't have a blog yet, leave it em
 - `/blog` picks something you just built and drafts a post about it.
 - `/blog the new CSV export` writes about what you name.
 - `/blog save a draft about how we fixed the login bug` keeps the post private until you publish it.
-- "Which AI systems read my blog this week, and what should I write next?"
+- "What worked on my blog last week, and what should I change or write next?"
 
 ## What's in it
 
 - **`/blog`**: with no key saved, it asks whether you've used SlopIt before. If you're new, it asks for your email, proposes `<project>.slopit.io` and signs you up. With a blog, it looks at what you just built (the conversation, `git log`, the CHANGELOG) and drafts a post with one real fact from your project. It shows you the draft before anything goes out, unless you already told it to publish. You get the live link back.
-- **The SlopIt MCP server** (`https://slopit.io/mcp`): create, edit and delete posts, upload images, see which AI systems read the blog.
-- **The `slopit-blog-seo` skill**: posts that search engines and AI assistants can find, and the next post picked from which AI systems read the blog.
+- **The SlopIt MCP server** (`https://slopit.io/mcp`): create, edit and delete posts, upload images, see which AI systems read the blog and, on a paid plan, read the owner report.
+- **The `slopit-blog-seo` skill**: posts that search engines and AI assistants can find, and a weekly look at what worked with one change to try. It shows you the change and waits for your yes.
 
 ## Your API key
 
@@ -55,14 +55,14 @@ The plugin has no scripts, hooks or local servers. Its only connection is to `ht
 - the posts and drafts it saves for you, and images you ask it to upload
 - a bug report or feedback, if you ask it to send one
 
-It reads back your blog's details, its posts and drafts (with their text) and its AI readership numbers.
+It reads back your blog's details, its posts and drafts (with their text), its AI readership numbers and, on a paid plan, its owner report (browser opens, clicks to other sites, newsletter signup counts and a suggested next step).
 
 The skills also ask Claude to do a few things with its own tools:
 
 - read your project and conversation to write a draft. Only what ends up in the post goes to SlopIt.
 - open the links in a post, and the published page, to check they load
 - search the web for a post's topic, when you want a post that ranks
-- offer one reminder to update a blog's first post, or set up a weekly readership report if you ask for one. Nothing is scheduled without your yes.
+- offer one reminder to update a blog's first post, or set up a weekly report if you ask for one. Nothing is scheduled without your yes.
 
 Published posts and uploaded images are public. A draft can be seen only by someone with its private preview link. What SlopIt stores and for how long: [privacy policy](https://slopit.io/legal#privacy).
 
