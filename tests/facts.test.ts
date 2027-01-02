@@ -488,6 +488,29 @@ describe('live facts', () => {
       expect(post({ title: 'N', body: 'New {{fact:a}}.' }).excerpt).toBeUndefined()
     })
 
+    it('an auto-excerpt follows the facts whether or not it has the social URL; a written one stays', () => {
+      const url = 'https://www.instagram.com/reel/DAbCdEfGhIj/?igsh=dropme'
+      const body = `Costs $9 today.\n\n${url}`
+      set('a', { value: '$12' })
+      // As stored before auto-excerpts left the URL out.
+      post({ title: 'Old', body, excerpt: `Costs $9 today. ${url}` })
+      expect(post({ title: 'New', body }).excerpt).toBe('Costs $9 today.')
+      post({ title: 'Own', body, excerpt: `Watch: ${url}` })
+      for (const slug of ['old', 'new', 'own']) {
+        updatePost(store, renderer, blogId, slug, { body: body.replace('$9', '{{fact:a}}') })
+      }
+      set('a', { value: '$14' })
+
+      expect(getPost(store, blogId, 'old').excerpt).toBeUndefined()
+      expect(getPost(store, blogId, 'new').excerpt).toBeUndefined()
+      expect(getPost(store, blogId, 'own').excerpt).toBe(`Watch: ${url}`)
+      // Home, each page's metadata and JSON-LD, and "More from" on the others.
+      for (const page of ['index.html', 'old/index.html', 'new/index.html', 'own/index.html']) {
+        expect(read(page)).toContain('Costs $14 today.')
+        expect(read(page)).not.toContain('$9')
+      }
+    })
+
     it('a value is text: never a YouTube player, a link or a share image', () => {
       set('video', { value: 'https://youtu.be/3mlRiF-LeMc' })
       set('site', { value: 'www.example.com' })

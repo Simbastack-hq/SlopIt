@@ -15,7 +15,20 @@ import { withoutSocialPosts } from './markdown.js'
  * @internal — exported for unit testing; not re-exported from src/index.ts.
  */
 export function autoExcerpt(body: string, max = 160): string {
-  const stripped = withoutSocialPosts(body)
+  return plainExcerpt(withoutSocialPosts(body), max)
+}
+
+/**
+ * Whether `excerpt` was generated from `body`, not written by the author.
+ * Excerpts stored before autoExcerpt dropped Instagram and TikTok cards still
+ * have the URL in them, so that form counts too.
+ */
+export function isAutoExcerpt(excerpt: string | undefined, body: string): boolean {
+  return excerpt === plainExcerpt(body) || excerpt === autoExcerpt(body)
+}
+
+function plainExcerpt(md: string, max = 160): string {
+  const stripped = md
     .replace(/!\[[^\]]*\]\([^)]*\)/g, '')
     .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
     .replace(/^[ \t]*#+ /gm, '')
