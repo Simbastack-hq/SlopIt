@@ -22,6 +22,7 @@ import {
   buildSitemap,
   ROBOTS_TXT_HEADER,
 } from './feeds.js'
+import { shownExcerpt } from './excerpt.js'
 import { instant, materializePost, type FactRecord, type MaterializedPost } from './facts.js'
 import { brandCss, brandFavicon, renderFaviconLink, renderMastheadName } from './brand.js'
 import { articleForTwin, renderFallback, type TrustedAttachment } from './fallback.js'
@@ -310,7 +311,8 @@ export function renderPostList(
   if (posts.length === 0) return EMPTY_STATE_HTML
   return posts
     .map((p, i) => {
-      const excerpt = p.excerpt ? `<p>${escapeHtml(p.excerpt)}</p>` : ''
+      const text = shownExcerpt(p)
+      const excerpt = text ? `<p>${escapeHtml(text)}</p>` : ''
       const [image] = resolveShareImages(p, root + p.slug + '/')
       const hosted = image ? findHosted(images, image, root) : undefined
       const thumb = hosted

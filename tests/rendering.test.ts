@@ -1002,8 +1002,9 @@ describe('createRenderer — renderPost', () => {
 
     const page = read('soup', 'index.html')
     expect(page).not.toContain('<iframe')
-    const script = /<script data-load[^>]*>([\s\S]*?)<\/script>/.exec(page)![1]
-    expect(read('plain', 'index.html')).not.toContain('<script data-load')
+    const scriptTag = /<script\b[^>]*\sdata-load=[^>]*>([\s\S]*?)<\/script>/
+    const script = scriptTag.exec(page)![1]
+    expect(read('plain', 'index.html')).not.toMatch(scriptTag)
 
     // Just enough of a page to run the script and press the button.
     const shown: Record<string, unknown>[] = []

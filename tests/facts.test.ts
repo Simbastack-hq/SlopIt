@@ -488,26 +488,35 @@ describe('live facts', () => {
       expect(post({ title: 'N', body: 'New {{fact:a}}.' }).excerpt).toBeUndefined()
     })
 
-    it('an auto-excerpt follows the facts whether or not it has the social URL; a written one stays', () => {
+    it('adding a fact clears an automatic excerpt above a social post, never a written one', () => {
       const url = 'https://www.instagram.com/reel/DAbCdEfGhIj/?igsh=dropme'
-      const body = `Costs $9 today.\n\n${url}`
       set('a', { value: '$12' })
-      // As stored before auto-excerpts left the URL out.
-      post({ title: 'Old', body, excerpt: `Costs $9 today. ${url}` })
-      expect(post({ title: 'New', body }).excerpt).toBe('Costs $9 today.')
-      post({ title: 'Own', body, excerpt: `Watch: ${url}` })
-      for (const slug of ['old', 'new', 'own']) {
-        updatePost(store, renderer, blogId, slug, { body: body.replace('$9', '{{fact:a}}') })
+      // Stored with the URL, exactly as before social posts became cards, so
+      // posts saved then are recognized too.
+      const auto = post({ title: 'Auto', body: `Costs $9 today.\n\n${url}` })
+      expect(auto.excerpt).toBe(`Costs $9 today. ${url}`)
+      // The author's own words, and also all the text there is above the card.
+      const lassi = 'Mango lassi for two.'
+      post({ title: 'Same', body: `${lassi}\n\n${url}`, excerpt: lassi })
+      post({ title: 'Own', body: `${lassi}\n\n${url}`, excerpt: 'My summary.' })
+
+      const body = `Costs {{fact:a}} today.\n\n${url}`
+      updatePost(store, renderer, blogId, 'auto', { body })
+      for (const slug of ['same', 'own']) {
+        updatePost(store, renderer, blogId, slug, { body: `${lassi} ${body}` })
       }
       set('a', { value: '$14' })
 
-      expect(getPost(store, blogId, 'old').excerpt).toBeUndefined()
-      expect(getPost(store, blogId, 'new').excerpt).toBeUndefined()
-      expect(getPost(store, blogId, 'own').excerpt).toBe(`Watch: ${url}`)
+      expect(getPost(store, blogId, 'auto').excerpt).toBeUndefined()
+      expect(getPost(store, blogId, 'same').excerpt).toBe(lassi)
+      expect(getPost(store, blogId, 'own').excerpt).toBe('My summary.')
       // Home, each page's metadata and JSON-LD, and "More from" on the others.
-      for (const page of ['index.html', 'old/index.html', 'new/index.html', 'own/index.html']) {
+      for (const page of ['index.html', 'auto/index.html', 'same/index.html', 'own/index.html']) {
         expect(read(page)).toContain('Costs $14 today.')
         expect(read(page)).not.toContain('$9')
+      }
+      for (const excerpt of ['Costs $14 today.', lassi, 'My summary.']) {
+        expect(read('index.html')).toContain(`<p>${excerpt}</p>`)
       }
     })
 

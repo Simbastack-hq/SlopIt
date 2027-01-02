@@ -5,7 +5,7 @@ import { SlopItError } from './errors.js'
 import { blogFactNames, drainFactRender } from './facts.js'
 import { generateShortId, generateSlug } from './ids.js'
 import { currentArticleRevision } from './interactive/drafts.js'
-import { autoExcerpt, isAutoExcerpt } from './rendering/excerpt.js'
+import { autoExcerpt } from './rendering/excerpt.js'
 import { scanFacts, validatePostFacts } from './rendering/facts.js'
 import { placeUnderLimit, type PublishLimit, type PublishLimited } from './publish-limit.js'
 import type { MutationRenderer } from './rendering/generator.js'
@@ -987,7 +987,7 @@ function patchPost(
   if (parsed.body !== undefined && !('excerpt' in parsed)) {
     const priorDerived = prior.excerpt === undefined && scanFacts(prior.body).length > 0
     const usesFacts = scanFacts(parsed.body).length > 0
-    if (usesFacts && isAutoExcerpt(prior.excerpt, prior.body)) excerpt = undefined
+    if (usesFacts && prior.excerpt === autoExcerpt(prior.body)) excerpt = undefined
     else if (!usesFacts && priorDerived) excerpt = autoExcerpt(parsed.body)
   }
 

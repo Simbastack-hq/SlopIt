@@ -1,4 +1,5 @@
 import type { Blog, Post } from '../schema/index.js'
+import { shownExcerpt } from './excerpt.js'
 import { bodyMedia, withoutSocialPosts } from './markdown.js'
 import { escapeHtml } from './templates.js'
 
@@ -108,7 +109,9 @@ export function resolvePageTitle(post: Post, blog: Pick<Blog, 'id' | 'name' | 't
  * `llms.txt` generators. Single source of truth for description-fallback.
  */
 export function resolveDescription(post: Post): string {
-  return nonBlank(post.seoDescription) ?? nonBlank(post.excerpt) ?? extractDescription(post.body)
+  return (
+    nonBlank(post.seoDescription) ?? nonBlank(shownExcerpt(post)) ?? extractDescription(post.body)
+  )
 }
 
 /**

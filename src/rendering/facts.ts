@@ -3,7 +3,7 @@ import type { Token, Tokens } from 'marked'
 import { SlopItError, type SlopItErrorCode } from '../errors.js'
 import type { Post } from '../schema/index.js'
 import { autoExcerpt, clipExcerpt } from './excerpt.js'
-import { renderMarkdown, walkBodyTokens } from './markdown.js'
+import { renderMarkdown, walkBodyTokens, withoutSocialPosts } from './markdown.js'
 import { clipDescription, extractDescription } from './seo.js'
 import { escapeHtml } from './templates.js'
 
@@ -615,7 +615,9 @@ export function materializePost(
   const plain = (s: string) => text.fill(s, (v) => v)
 
   const excerpt =
-    post.excerpt !== undefined ? post.excerpt : clipExcerpt(plain(autoExcerpt(text.text, Infinity)))
+    post.excerpt !== undefined
+      ? post.excerpt
+      : clipExcerpt(plain(autoExcerpt(withoutSocialPosts(text.text), Infinity)))
   const seoDescription =
     isBlank(post.seoDescription) && isBlank(excerpt)
       ? clipDescription(plain(extractDescription(text.text, Infinity)))
