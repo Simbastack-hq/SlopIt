@@ -1,4 +1,5 @@
 import { Marked, type MarkedExtension, type Token, type Tokens } from 'marked'
+import { renderSocialPost } from './social.js'
 
 // v1 XSS defense: strip all raw HTML tokens (block and inline) via a
 // renderer override PLUS a preprocess pass that removes the payload of
@@ -13,10 +14,10 @@ import { Marked, type MarkedExtension, type Token, type Tokens } from 'marked'
 // are preserved verbatim by the preprocess pass (their HTML-like contents
 // are later entity-escaped by marked's code renderer).
 //
-// The one exception is a YouTube player, and it never comes from author
-// HTML: a paragraph holding nothing but a YouTube URL is rebuilt from the
-// validated video id (see youtubeEmbedSrc). A raw <iframe> is still
-// stripped like any other HTML.
+// The exceptions are a YouTube player and an Instagram or TikTok card, and
+// they never come from author HTML: a paragraph holding nothing but the URL
+// is rebuilt from its validated parts (see youtubeVideo and social.ts). A
+// raw <iframe> is still stripped like any other HTML.
 
 // Strip <script>...</script>, <style>...</style>, <iframe>...</iframe>
 // (case-insensitive) — but only outside code contexts. The split regex
@@ -157,6 +158,14 @@ const youtubeEmbeds: MarkedExtension = {
   },
 }
 
+const socialPosts: MarkedExtension = {
+  renderer: {
+    paragraph(token: Tokens.Paragraph): string | false {
+      return renderSocialPost(token.text.trim()) ?? false
+    },
+  },
+}
+
 // A heading's id: its visible text, lowercased, apostrophes dropped, every
 // run of anything but letters, combining marks and digits (any script)
 // turned into one hyphen. `Don&#39;t <code>&amp;</code> panic` →
@@ -213,13 +222,13 @@ const tableScroll: MarkedExtension = {
   },
 }
 
-const pageMarked = new Marked(safeHtml, youtubeEmbeds, headingIds, tableScroll)
+const pageMarked = new Marked(safeHtml, youtubeEmbeds, socialPosts, headingIds, tableScroll)
 const feedMarked = new Marked(safeHtml)
 
 // Markdown → HTML. Synchronous because blog posts are short and we render
 // once at publish time; no reason to reach for async here. `embeds: false`
-// is for RSS: feed readers strip iframes, so a bare YouTube URL stays the
-// plain link it was written as.
+// is for RSS: feed readers strip iframes, so a bare YouTube, Instagram or
+// TikTok URL stays the plain link it was written as.
 export function renderMarkdown(md: string, { embeds = true }: { embeds?: boolean } = {}): string {
   return (embeds ? pageMarked : feedMarked).parse(md, { async: false })
 }
@@ -241,6 +250,27 @@ export function bodyMedia(md: string): { videos: string[]; images: string[] } {
     }
   })
   return { videos, images }
+}
+
+// `md` without the lines that render as an Instagram or TikTok card, for the
+// descriptions derived from a body: there the URL, tracking parameters
+// included, would only take the place of the author's words. A body without a
+// card comes back as is.
+export function withoutSocialPosts(md: string): string {
+  // Most bodies mention neither site; skip lexing them.
+  if (!/(?:instagram|tiktok)\.com\//.test(md)) return md
+  const urls = new Set<string>()
+  walkBodyTokens(md, (token) => {
+    if (token.type !== 'paragraph') return
+    const text = (token as Tokens.Paragraph).text.trim()
+    if (renderSocialPost(text) !== null) urls.add(text)
+  })
+  if (urls.size === 0) return md
+  // A card can sit in a quote or a list, so its line may start with a marker.
+  return md
+    .split(/\r\n?|\n/)
+    .filter((line) => !urls.has(line.replace(/^[\s>*+\-\d.)]+/, '').trimEnd()))
+    .join('\n')
 }
 
 // Every token of a body as the page's parser sees it (script, style and

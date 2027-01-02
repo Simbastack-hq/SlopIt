@@ -103,6 +103,7 @@ describe('language helpers', () => {
       const s = stringsFor(tag)
       expect(s.moreFrom.trim().length, tag).toBeGreaterThan(0)
       expect(s.mainSite.trim().length, tag).toBeGreaterThan(0)
+      expect(s.loadPost, tag).toContain('{site}')
     }
   })
 

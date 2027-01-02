@@ -1,5 +1,5 @@
 import type { Blog, Post } from '../schema/index.js'
-import { bodyMedia } from './markdown.js'
+import { bodyMedia, withoutSocialPosts } from './markdown.js'
 import { escapeHtml } from './templates.js'
 
 /**
@@ -12,7 +12,8 @@ import { escapeHtml } from './templates.js'
  * need an HTML parser here.
  */
 export function extractDescription(body: string, max = 160): string {
-  let s = body
+  // 0. Instagram and TikTok cards: a bare URL says nothing here.
+  let s = withoutSocialPosts(body)
   // 1. Fenced code blocks (``` and ~~~), entire block.
   s = s.replace(/```[\s\S]*?```/g, ' ')
   s = s.replace(/~~~[\s\S]*?~~~/g, ' ')

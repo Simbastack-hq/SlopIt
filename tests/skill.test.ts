@@ -6,6 +6,7 @@ import { generateSkillFile } from '../src/skill.js'
 import { createStore } from '../src/db/store.js'
 import { parseAttachment } from '../src/interactive/attachment.js'
 import { createRenderer } from '../src/rendering/generator.js'
+import { renderMarkdown } from '../src/rendering/markdown.js'
 import { createApiRouter } from '../src/api/index.js'
 
 describe('generateSkillFile', () => {
@@ -316,6 +317,12 @@ describe('generateSkillFile', () => {
     expect(text).toContain('youtube.com/shorts/')
     expect(text).toMatch(/own line/)
     expect(text).toMatch(/Raw HTML is stripped.{0,40}<iframe>/)
+  })
+
+  it('the Instagram/TikTok example, pasted as is, renders as a card', () => {
+    const bareUrl = /^https:\/\/www\.(?:instagram|tiktok)\.com\/\S+$/m
+    const example = text.split(/^```.*$/m).find((part) => bareUrl.test(part))
+    expect(renderMarkdown(example!)).toContain('data-embed=')
   })
 
   it('documents section anchors and when the contents list appears', () => {

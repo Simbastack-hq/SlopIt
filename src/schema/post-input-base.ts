@@ -91,7 +91,7 @@ export const PostInputBaseSchema = z.object({
     .trim()
     .min(1)
     .describe(
-      "Post content as markdown. Raw HTML is stripped. A YouTube URL alone on its own line becomes an embedded player. {{fact:name}} shows the current value of the blog's live fact `name` (see set_fact).",
+      "Post content as markdown. Raw HTML is stripped. A URL alone in its own paragraph (blank line above and below) is embedded: a YouTube video as a player, a full Instagram or TikTok post URL as a link with a button that loads the post. {{fact:name}} shows the current value of the blog's live fact `name` (see set_fact).",
     ),
   excerpt: z
     .string()

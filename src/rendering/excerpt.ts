@@ -1,7 +1,9 @@
+import { withoutSocialPosts } from './markdown.js'
+
 /**
- * Build an auto-excerpt from markdown body: strip common syntax, collapse
- * whitespace, truncate to `max` (160) chars with a trailing ellipsis on
- * overflow.
+ * Build an auto-excerpt from markdown body: drop Instagram and TikTok cards,
+ * strip common syntax, collapse whitespace, truncate to `max` (160) chars
+ * with a trailing ellipsis on overflow.
  *
  * Not a real markdown parser — good enough for v1 for typical posts. Edge
  * cases (inline HTML, code fences with content) produce noisy excerpts,
@@ -13,7 +15,7 @@
  * @internal — exported for unit testing; not re-exported from src/index.ts.
  */
 export function autoExcerpt(body: string, max = 160): string {
-  const stripped = body
+  const stripped = withoutSocialPosts(body)
     .replace(/!\[[^\]]*\]\([^)]*\)/g, '')
     .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
     .replace(/^[ \t]*#+ /gm, '')

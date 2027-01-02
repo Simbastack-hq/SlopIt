@@ -138,6 +138,13 @@ describe('autoExcerpt', () => {
     expect(autoExcerpt('a   b\n\nc')).toBe('a b c')
   })
 
+  it('leaves out an Instagram or TikTok card, but not the same URL in a sentence', () => {
+    const url = 'https://www.instagram.com/reel/DAbCdEfGhIj/?igsh=dropme'
+    expect(autoExcerpt(`Notes.\n\n${url}\n\n> ${url}\n\nSee ${url} too.`)).toBe(
+      `Notes. See ${url} too.`,
+    )
+  })
+
   it('truncates at ~160 chars and appends an ellipsis', () => {
     const longBody = 'word '.repeat(50)
     const excerpt = autoExcerpt(longBody)
