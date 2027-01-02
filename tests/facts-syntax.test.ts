@@ -387,7 +387,11 @@ describe('materializePost', () => {
   ])
 
   it('returns the very same post when the body has no live tokens (byte-identical output)', () => {
-    const p = post('No facts here, `{{fact:pro_price}}` is code.', { excerpt: 'x' })
+    // Even with an automatic excerpt that is shown without the card's URL: an
+    // attachment's approval is checked against this object.
+    const body =
+      'No facts here, `{{fact:pro_price}}` is code.\n\nhttps://www.instagram.com/p/DAbCdEfGhIj/'
+    const p = post(body, { excerpt: autoExcerpt(body) })
     const m = materializePost(p, facts)
     expect(m.post).toBe(p)
     expect(m.factsNote).toBeUndefined()

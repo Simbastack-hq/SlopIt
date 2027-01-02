@@ -7,6 +7,7 @@ import { createStore, type Store } from '../src/db/store.js'
 import { createBlog } from '../src/blogs.js'
 import { SlopItError } from '../src/errors.js'
 import { setFact } from '../src/facts.js'
+import { shownExcerpt } from '../src/rendering/excerpt.js'
 import { createRenderer, type MutationRenderer } from '../src/rendering/generator.js'
 import { PostInputSchema, type Post, type PostPatchInput } from '../src/schema/index.js'
 import {
@@ -143,6 +144,19 @@ describe('autoExcerpt', () => {
     const excerpt = autoExcerpt(longBody)
     expect(excerpt.length).toBeLessThanOrEqual(161)
     expect(excerpt.endsWith('…')).toBe(true)
+  })
+})
+
+describe('shownExcerpt', () => {
+  const url = 'https://www.instagram.com/reel/DAbCdEfGhIj/?igsh=dropme'
+  const body = `Notes.\n\n${url}\n\n> ${url}\n\nSee ${url} too.`
+
+  it('drops cards from an automatic excerpt, but not the same URL in a sentence', () => {
+    expect(shownExcerpt({ body, excerpt: autoExcerpt(body) })).toBe(`Notes. See ${url} too.`)
+  })
+
+  it('leaves an excerpt the author wrote as it is, URL included', () => {
+    expect(shownExcerpt({ body, excerpt: `Notes. ${url}` })).toBe(`Notes. ${url}`)
   })
 })
 

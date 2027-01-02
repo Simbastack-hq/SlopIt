@@ -92,7 +92,7 @@ These reports are part of slopit.io. The open-source engine doesn't count visits
 - **Any language.** Blogs and posts each have a language. Link posts as translations and they get `hreflang` links and a language switcher.
 - **Live facts.** Set a price or a version once as `{{fact:name}}`. Change it and every post that uses it updates.
 - **Brand.** Add an accent color, logo and favicon to match your main site.
-- **The usual blog bits.** You get a table of contents, more posts from the blog, YouTube embeds and tables that scroll on phones.
+- **The usual blog bits.** You get a table of contents, more posts from the blog, YouTube, Instagram and TikTok embeds, and tables that scroll on phones.
 
 ## Quickstart
 

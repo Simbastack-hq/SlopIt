@@ -1,5 +1,5 @@
 ---
-title: YouTube embeds — the one exception to "no raw HTML"
+title: YouTube embeds — a player without allowing raw HTML
 tags: [rendering, xss, embeds, feeds]
 severity: p2
 date: 2026-10-06

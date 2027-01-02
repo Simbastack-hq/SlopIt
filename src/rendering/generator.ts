@@ -22,6 +22,7 @@ import {
   buildSitemap,
   ROBOTS_TXT_HEADER,
 } from './feeds.js'
+import { shownExcerpt } from './excerpt.js'
 import { instant, materializePost, type FactRecord, type MaterializedPost } from './facts.js'
 import { brandCss, brandFavicon, renderFaviconLink, renderMastheadName } from './brand.js'
 import { articleForTwin, renderFallback, type TrustedAttachment } from './fallback.js'
@@ -45,6 +46,7 @@ import {
   resolveShareImages,
   textDirection,
 } from './seo.js'
+import { renderSocialScript } from './social.js'
 import { escapeHtml, isHttpUrl, loadTheme, render, type ThemeAssets } from './templates.js'
 import { languageLabel, stringsFor } from './strings.js'
 import { renderToc } from './toc.js'
@@ -309,7 +311,8 @@ export function renderPostList(
   if (posts.length === 0) return EMPTY_STATE_HTML
   return posts
     .map((p, i) => {
-      const excerpt = p.excerpt ? `<p>${escapeHtml(p.excerpt)}</p>` : ''
+      const text = shownExcerpt(p)
+      const excerpt = text ? `<p>${escapeHtml(text)}</p>` : ''
       const [image] = resolveShareImages(p, root + p.slug + '/')
       const hosted = image ? findHosted(images, image, root) : undefined
       const thumb = hosted
@@ -1111,7 +1114,9 @@ export function createRenderer(config: RendererConfig): MutationRenderer {
       // The attachment's view stays out of `toc` below: the rail brings a
       // script, and an attachment must never be what adds one to a page.
       postBody:
-        addBodyPictures(postBody, images, canonicalUrl, !post.coverImage) + (fallback?.html ?? ''),
+        addBodyPictures(postBody, images, canonicalUrl, !post.coverImage) +
+        renderSocialScript(postBody, strings) +
+        (fallback?.html ?? ''),
       factsNote: factsNote
         ? `<p class="facts-note">${escapeHtml(factsNoteText(factsNote, lang))}</p>`
         : '',

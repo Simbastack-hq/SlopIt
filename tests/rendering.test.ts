@@ -11,6 +11,7 @@ import {
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { runInNewContext } from 'node:vm'
 import Database from 'better-sqlite3'
 import { Marked } from 'marked'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -456,7 +457,7 @@ describe('renderMarkdown — URL scheme allowlist (v1 XSS defense, part 2)', () 
   })
 })
 
-describe('renderMarkdown — YouTube embeds (the one allowlisted embed)', () => {
+describe('renderMarkdown — YouTube embeds', () => {
   const ID = '3mlRiF-LeMc'
   const SRC = `https://www.youtube-nocookie.com/embed/${ID}`
 
@@ -533,6 +534,66 @@ describe('renderMarkdown — YouTube embeds (the one allowlisted embed)', () => 
     const out = renderMarkdown(`https://youtu.be/${ID}`, { embeds: false })
     expect(out).not.toContain('<iframe')
     expect(out).toContain(`<a href="https://youtu.be/${ID}">https://youtu.be/${ID}</a>`)
+  })
+})
+
+describe('renderMarkdown — Instagram and TikTok posts', () => {
+  const IG = 'https://www.instagram.com'
+  const TT = 'https://www.tiktok.com'
+  const ID = '7300000000000000001'
+  const PLAYER = `${TT}/player/v1/${ID}?autoplay=0`
+
+  it.each([
+    [`${IG}/p/DAb_d-fGhIj/`, `${IG}/p/DAb_d-fGhIj/`, `${IG}/p/DAb_d-fGhIj/embed/`],
+    [
+      'https://instagram.com/reel/DAbCdEfGhIj?igsh=MzRl%3D%3D&utm_source=x#top',
+      `${IG}/reel/DAbCdEfGhIj/`,
+      `${IG}/reel/DAbCdEfGhIj/embed/`,
+    ],
+    [`${IG}/reels/DAbCdEfGhIj/`, `${IG}/reel/DAbCdEfGhIj/`, `${IG}/reel/DAbCdEfGhIj/embed/`],
+    [`${TT}/@some.cook_1/video/${ID}`, `${TT}/@some.cook_1/video/${ID}`, PLAYER],
+    [
+      `https://tiktok.com/@cook/photo/${ID}/?is_from_webapp=1&q="><b>`,
+      `${TT}/@cook/photo/${ID}`,
+      PLAYER,
+    ],
+  ])('%s: a link to the clean original, and nothing that loads by itself', (url, href, embed) => {
+    const out = renderMarkdown(`Intro.\n\n${url}\n\nOutro.`)
+    expect(out).toContain(`data-embed="${embed}"`)
+    expect(out).toContain(`href="${href}"`)
+    expect(out).toContain('noreferrer')
+    expect(out).not.toMatch(/<(?:iframe|script|img|link)\b|\ssrc=/)
+  })
+
+  it.each([
+    ['plain http', 'http://www.instagram.com/p/DAbCdEfGhIj/'],
+    ['a look-alike host', 'https://www.instagram.com.evil.example/p/DAbCdEfGhIj/'],
+    ['a login before the host', 'https://www.instagram.com@evil.example/p/DAbCdEfGhIj/'],
+    ['another port', 'https://www.instagram.com:8443/p/DAbCdEfGhIj/'],
+    ['a path that climbs', `${IG}/p/../accounts/login/`],
+    ['more path after the code', `${IG}/p/DAbCdEfGhIj/embed/`],
+    ['an encoded character in the code', `${IG}/p/DAb%22GhIj/`],
+    ['an Instagram profile', `${IG}/some.cook/`],
+    ['an Instagram share link', `${IG}/share/reel/BAbCdEfGhI/`],
+    ['a TikTok short link', 'https://vm.tiktok.com/ZMabc1234/'],
+    ['a TikTok /t/ link', `${TT}/t/ZTabc1234/`],
+    ['a TikTok id that is not a number', `${TT}/@cook/video/73000000000000000x1`],
+    ['a TikTok id that is too long', `${TT}/@cook/video/${ID}00`],
+    ['a TikTok URL without a handle', `${TT}/video/${ID}`],
+    ['text on the same line', `Watch: ${IG}/reel/DAbCdEfGhIj/`],
+    ['a second line in the paragraph', `${IG}/reel/DAbCdEfGhIj/\nmore words`],
+    ['a markdown link', `[the Reel](${IG}/reel/DAbCdEfGhIj/)`],
+  ])('keeps %s as a normal link', (_label, md) => {
+    const out = renderMarkdown(md)
+    expect(out).toContain('<a href="http')
+    expect(out).not.toContain('data-embed')
+  })
+
+  it("still strips the sites' own embed code", () => {
+    const out = renderMarkdown(
+      `<blockquote class="instagram-media"></blockquote><script src="//www.instagram.com/embed.js"></script>\n\n<iframe src="${PLAYER}"></iframe>`,
+    )
+    expect(out).not.toMatch(/instagram|tiktok/)
   })
 })
 
@@ -920,6 +981,86 @@ describe('createRenderer — renderPost', () => {
     const md = readFileSync(join(outputDir, blog.id, 'vid.md'), 'utf8')
     expect(md).toContain(`\n${url}\n`)
     expect(md).not.toContain('iframe')
+  })
+
+  it('Instagram and TikTok posts: the page loads one only on a press; feed.xml and <slug>.md keep the URL', () => {
+    const { blog } = createBlog(store, { name: 'social' })
+    const renderer = createRenderer({ store, outputDir, baseUrl: 'https://b.example.com' })
+    const read = (...path: string[]) => readFileSync(join(outputDir, blog.id, ...path), 'utf8')
+    const url = 'https://www.instagram.com/reel/DAbCdEfGhIj/?igsh=dropme'
+    createPost(store, renderer, blog.id, { title: 'Plain', slug: 'plain', body: 'No embed.' })
+    createPost(store, renderer, blog.id, {
+      title: 'Soup',
+      slug: 'soup',
+      body: `Hi.\n\n${url}\n\nSalt it.`,
+    })
+
+    for (const copy of [read('feed.xml'), read('soup.md')]) {
+      expect(copy).toContain(url)
+      expect(copy).not.toMatch(/<iframe|data-embed/)
+    }
+
+    const page = read('soup', 'index.html')
+    expect(page).not.toContain('<iframe')
+    const scriptTag = /<script\b[^>]*\sdata-load=[^>]*>([\s\S]*?)<\/script>/
+    const script = scriptTag.exec(page)![1]
+    expect(read('plain', 'index.html')).not.toMatch(scriptTag)
+
+    // Just enough of a page to run the script and press the button.
+    const shown: Record<string, unknown>[] = []
+    const show = (child: Record<string, unknown>) => shown.push(child)
+    let press = () => {}
+    const element = (tag: string): Record<string, unknown> => {
+      const el: Record<string, unknown> = {
+        tag,
+        dataset: { load: '', hide: '', open: '', site: 'Instagram', embed: 'the post' },
+        style: {},
+        addEventListener: (_type: string, listener: () => void) => (press = listener),
+        querySelector: element,
+        setAttribute: (name: string, value: string) => (el[name] = value),
+        removeAttribute: () => {},
+        prepend: show,
+        append: show,
+        remove: () => shown.splice(shown.indexOf(el), 1),
+      }
+      return el
+    }
+    runInNewContext(script, {
+      document: {
+        currentScript: element('script'),
+        querySelectorAll: () => [element('p')],
+        createElement: element,
+      },
+    })
+    const closed = [{ tag: 'button', 'aria-expanded': 'false' }]
+    const open = [
+      { tag: 'button', 'aria-expanded': 'true' },
+      { tag: 'iframe', src: 'the post', referrerPolicy: 'no-referrer' },
+    ]
+    expect(shown).toMatchObject(closed)
+    // Load, hide, then load again: the same button, and never a second frame.
+    for (const state of [open, closed, open]) {
+      press()
+      expect(shown).toMatchObject(state)
+    }
+  })
+
+  it('a description derived from the body never shows a social post URL', () => {
+    const { blog } = createBlog(store, { name: 'social-seo' })
+    const renderer = createRenderer({ store, outputDir, baseUrl: 'https://b.example.com' })
+    const url = 'https://www.instagram.com/reel/DAbCdEfGhIj/?igsh=dropme'
+    const body = `For two glasses.\n\n${url}\n\nBlend until smooth.`
+    createPost(store, renderer, blog.id, { title: 'Lassi', slug: 'lassi', body })
+    // Nothing but the post: no excerpt, so the description comes from the body again.
+    createPost(store, renderer, blog.id, { title: 'Reel', slug: 'reel', body: url })
+
+    // Meta tags and JSON-LD, "More from this blog", the home page's excerpts.
+    for (const file of ['lassi/index.html', 'reel/index.html', 'index.html', 'llms.txt']) {
+      expect(readFileSync(join(outputDir, blog.id, file), 'utf8'), file).not.toContain('dropme')
+    }
+    expect(readFileSync(join(outputDir, blog.id, 'lassi', 'index.html'), 'utf8')).toContain(
+      'content="For two glasses. Blend until smooth."',
+    )
   })
 
   it('emits a sitemap with the blog root plus every published post URL', () => {

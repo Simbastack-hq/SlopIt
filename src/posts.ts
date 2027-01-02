@@ -986,9 +986,8 @@ function patchPost(
   let excerpt = 'excerpt' in parsed ? parsed.excerpt : prior.excerpt
   if (parsed.body !== undefined && !('excerpt' in parsed)) {
     const priorDerived = prior.excerpt === undefined && scanFacts(prior.body).length > 0
-    const priorAuto = priorDerived || prior.excerpt === autoExcerpt(prior.body)
     const usesFacts = scanFacts(parsed.body).length > 0
-    if (usesFacts && priorAuto) excerpt = undefined
+    if (usesFacts && prior.excerpt === autoExcerpt(prior.body)) excerpt = undefined
     else if (!usesFacts && priorDerived) excerpt = autoExcerpt(parsed.body)
   }
 
